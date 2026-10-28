@@ -1,6 +1,6 @@
 name: "H.E.M. - Hammarberg Energy Manager"
 description: "Battery, EV charging, heat pump and peak-power management (fork of BESS Manager)"
-version: "0.1.34"
+version: "0.1.35"
 slug: "home_energy_manager"
 # No 'image' key, unlike upstream's ghcr.io/johanzander/bess-manager-{arch} —
 # there's no registry to publish this fork's image to, so the Supervisor
@@ -51,5 +51,23 @@ schema:
     bucket: str
     org: str
     token: str
-environment:
-  HA_TEST_MODE: "true"
+# Removed 2026-10-28 (v0.1.35): an `environment: HA_TEST_MODE: "true"` block
+# sat here since 2026-09-24 (commit fb3f615) and has forced every real
+# run of this add-on into simulated hardware writes ever since, regardless
+# of the "Demo Mode" toggle in Settings (which has read "off" the whole
+# time — backend/app.py ORs HA_TEST_MODE with the persisted demo_mode
+# setting, and the environment variable always wins). The visible symptom
+# that surfaced this: the "Tvångsladda batteri" dashboard button correctly
+# wrote a manual_override decision and correctly called apply_period(),
+# but core.bess.ha_api_controller logged "[TEST MODE] Would call service
+# number.set_value ... vpp_power ... 100" every 30s instead of a real HA
+# call, so vpp_power never left its stale pre-override value. The same
+# flag also silently simulated every Nibe heat-offset write
+# (core.nibe.controller: "[TEST MODE] Would set number.heat_offset_s1_47011
+# ...") and would have done the same to Zaptec EV-charging writes had any
+# fired. Demo Mode is still available as a real, working toggle in
+# Settings (POST /api/settings -> demo_mode.enabled) for anyone who
+# deliberately wants simulated writes -- see backend/app.py's
+# set_demo_mode(); it is just no longer pinned "true" for every boot by
+# this manifest. core/tests/test_config_yaml.py guards against this
+# silently coming back.
