@@ -1,83 +1,98 @@
 """core.zaptec.scheduler — the price/SOC/solar gate for EV charging.
 
-STATUS: Fas 5a (2026-08-31). Pure decision function only — no HA calls, no
-ZaptecController calls, no polling loop live here yet (that's Fas 5b: a gate
+STATUS: Fas 5a (2026-08-31), revised Fas 5d (2026-10-30) to a three-tier SOC
+model. Pure decision function only — no HA calls, no ZaptecController calls,
+no polling loop live here (that's backend/app.py's _poll_ev_charging, a gate
 that runs BEFORE core.governor.peak_governor.decide() in the same 30s poll
-loop in backend/app.py). Mirrors that module's shape exactly, for the same
-reason: this logic needs to be testable without a live inverter, a live car,
-or a live price feed.
+loop — see that function's docstring for why gate-before, not merge).
 
-WHY A GATE IN FRONT OF peak_governor, NOT A MERGED DECISION
-    peak_governor answers "how much current is safe for the house right
-    now" — it knows nothing about price, SOC caps, or why a session might
-    already be paused for cost reasons. Its own auto-resume fix (Fas 3b)
-    turns charging back on the moment household load is back under budget,
-    with no concept of "paused on purpose". If this module's decision were
-    merged into peak_governor instead of gating it, that auto-resume would
-    blindly restart a session this module intentionally stopped. Keeping
-    them separate means Fas 5b's poll loop only calls into peak_governor at
-    all when this module's charging_allowed is True — peak_governor keeps
-    its existing contract untouched.
+FAS 5D REVISION (2026-10-30) — WHY THE SINGLE CAP BECAME THREE TIERS
+    The original single-cap design (rule 1/2 below, Fas 5a) meant the car
+    would NEVER charge unconditionally — even at a low SOC, charging below
+    the cap still required today's price to be in the cheaper half (rule 5).
+    Håkan's own words, reacting to the car sitting at 77.5% unable to charge
+    while the sun was out and the price was merely average: "Elbilen ska
+    alltid kunna laddas till 100% om förutsättningarna är de rätta... Upp
+    till 40% oavsett priser/solel, upp till 75% med de goda förutsättningar,
+    upp till 100% endast om elen är gratis eller väldigt billig." That is
+    the three tiers below, verbatim:
 
-THE FIVE RULES THIS ENCODES (confirmed with Håkan 2026-08-30/31)
-    1. Default EV charging cap: DEFAULT_SOC_CAP_PERCENT (60%) of car SOC.
-    2. Above the cap, charging is allowed only if solar surplus exists
-       (energy that would otherwise be exported) OR the spot price is at
-       or below DEFAULT_LOW_PRICE_THRESHOLD_ORE (negative/very low).
-    3. A manual override lifts the cap to 100% for the rest of the current
-       plugged-in session only — confirmed one-shot-per-session, not a
-       persistent toggle (AskUserQuestion, 2026-08-30). It resets itself
-       the next time a NEW session starts (unplug -> replug), never mid-
-       session and never on a timer.
-    4. Never battery -> EV: if the home battery is discharging right now,
-       EV charging is blocked outright, regardless of price or solar. This
-       is a hard block that runs before the cap logic, not one more
-       condition inside it — see _decide_plugged_in below. Rationale
-       (docs/agents/bess-knowledge.md): round-trip loss, avoidable cycle-
-       wear cost, and — the main one — the battery doesn't target the EV
-       specifically. In LOAD_SUPPORT mode it's covering whatever total
-       household load exists; letting a flexible/deferrable load like EV
-       charging draw from it undermines whatever the DP actually earmarked
-       that stored energy for.
-    5. Below the cap: no deadline, no kWh target (v1 scope) — charge only
-       during today's cheaper hours, ranked by percentile
-       (DEFAULT_CHEAP_PRICE_PERCENTILE). This is the one rule without an
-       explicit value from Håkan; 0.5 (the cheaper half of today's hours)
-       is this module's proposed default, adjustable like peak_governor's
-       DEFAULT_TARGET_KW was.
+    TIER 1 — FLOOR (SOC < floor_soc_cap_percent, default 40%):
+        Charge unconditionally. No price or solar check at all — this is a
+        basic-range guarantee, not a scheduling decision. Matches the "upp
+        till 40% oavsett priser/solel" rule exactly.
+    TIER 2 — MID (floor_soc_cap_percent <= SOC < mid_soc_cap_percent,
+             default 75%):
+        Charge under "good conditions" — today's cheaper half (
+        cheap_price_percentile, default 0.5, same meaning/default as the
+        original single-cap design's below-cap rule) OR a solar surplus
+        that would otherwise be exported (min_solar_surplus_kw). Either
+        condition alone is enough — this is an OR, not an AND.
+    TIER 3 — TOP (mid_soc_cap_percent <= SOC < 100):
+        Charge only when electricity is "free or very cheap" — today's
+        cheapest slice (very_cheap_price_percentile, default 0.15, a
+        narrower slice than tier 2's 0.5 — THIS DEFAULT IS A PROPOSED
+        STARTING POINT, not a value Håkan has confirmed, same "flag the
+        guess" convention as every other unconfirmed default in this
+        codebase, e.g. core/nibe/decision.py's degree_minutes_floor), OR an
+        absolute low/negative price (low_price_threshold_ore, same meaning
+        as before) OR a solar surplus — solar is also "gratis" by Håkan's
+        own framing ("om elen är gratis eller väldigt billig" — solar
+        satisfies "gratis" directly), so the same solar check that gates
+        tier 2 also satisfies tier 3; there's no separate, stricter solar
+        threshold for the top tier.
+    ABOVE 100%: nothing to do ("already_full") — SOC readings essentially
+        never land exactly on 100, but guarding it keeps the tier
+        comparisons (`<`) simple and total rather than needing a `<=` edge
+        case at the boundary.
 
-WHY MISSING DATA RESOLVES DIFFERENTLY ABOVE VS. BELOW THE CAP
-    Below the cap, price ranking IS the entire decision — there's no
-    separate fallback state to lean on, so missing price data has to mean
-    "no_data" (don't touch), the same as peak_governor treats a missing
-    power reading. Above the cap, the SOC cap itself is the existing,
-    already-in-force state; solar surplus and low price are exceptions to
-    it, and the burden of proof is on the exception. So missing solar or
-    price data above the cap does NOT produce "no_data" — it just means
-    that particular exception isn't proven, and the cap holds
-    (charging_allowed=False), the same fail-closed shape peak_governor
-    uses when it can't confirm a restore is safe.
+    soc_cap_percent/DEFAULT_SOC_CAP_PERCENT (the Fas 5a single cap) are
+    GONE, not kept as a dormant alias — there is no single number that
+    means the same thing anymore, so keeping the old name would silently
+    mean something different were it reused. settings_store.py migrates
+    the old value forward into mid_soc_cap_percent (Håkan's existing 60%
+    becomes the new mid-tier ceiling, not discarded as a guess the way
+    nibe.effektvakt_max_power_kw's actual guess was retired in punkt 36 —
+    60% was his real, deliberately configured number, just for the wrong
+    concept now).
 
-Bekräftade riktiga entiteter i Håkans HA-instans, bilen "EV3" (2026-08-31 —
-ersätter de tidigare Kia Niro-entiteterna, som är raderade efter bilbyte):
+THE RULES THIS ENCODES THAT ARE UNCHANGED SINCE FAS 5A
+    - A manual override lifts the cap to 100% for the rest of the current
+      plugged-in session only (confirmed one-shot-per-session, 2026-08-30).
+      Checked BEFORE the tier logic now (it used to live inside the
+      above-cap branch only, since Fas 5a had just the one cap) — an
+      override means "ignore every tier", not "ignore tier 3 specifically".
+    - Never battery -> EV: if the home battery is discharging right now, EV
+      charging is blocked outright, regardless of price, solar, or tier.
+      Hard block, checked first — see _decide_plugged_in below.
+
+WHY MISSING DATA RESOLVES DIFFERENTLY BY TIER
+    Tier 1 needs no price/solar data at all — it's unconditional, so a
+    missing price feed or solar reading simply never comes up.
+    Tiers 2/3 keep Fas 5a's original above-cap reasoning: the tier's own
+    ceiling is the existing, already-in-force state; cheap price and solar
+    surplus are exceptions that open it further, and the burden of proof is
+    on the exception. So missing solar or price data in tier 2/3 does NOT
+    produce "no_data" — it just means neither exception is proven yet, and
+    the tier's ceiling holds (charging_allowed=False), the same fail-closed
+    shape peak_governor uses when it can't confirm a restore is safe.
+
+Bekräftade riktiga entiteter i Håkans HA-instans, bilen "EV3":
     sensor.ev3_ev_battery_level    — bilens SOC i %, motsvarar ev_soc_percent
     binary_sensor.ev3_ev_battery_plug   — inkopplad/ej, motsvarar plug_connected
-    binary_sensor.ev3_ev_battery_charge — laddar just nu (informational, inte
-                                           en indata till decide() ännu)
     button.ev3_force_refresh       — manuell refresh av integrationen
-    sensor.ev3_car_battery_level   — 12V-hjälpbatteri, INTE relevant (samma
-                                      distinktion som fanns för Niro)
-    Growatt-sensorerna för "laddar ur just nu" (battery_discharging) och
-    solöverskott (solar_surplus_kw) är inte omverifierade här ännu — de
-    kommer från samma HomeAssistantAPIController/METHOD_SENSOR_MAP-läsningar
-    core.bess redan använder, kopplas in i Fas 5b.
+    solar_surplus_kw kommer från sensor.garage_solaxgrowatt_inverter_total_export_power
+    (export till nätet just nu, se backend/app.py:s _poll_ev_charging) — inte
+    en separat PV-minus-last-beräkning.
 """
 
 from dataclasses import dataclass
 
-DEFAULT_SOC_CAP_PERCENT = 60.0
-DEFAULT_LOW_PRICE_THRESHOLD_ORE = 0.0  # öre/kWh — negative or zero spot price
-DEFAULT_CHEAP_PRICE_PERCENTILE = 0.5  # cheaper half of today's known hours
+DEFAULT_FLOOR_SOC_CAP_PERCENT = 40.0
+DEFAULT_MID_SOC_CAP_PERCENT = 75.0
+DEFAULT_LOW_PRICE_THRESHOLD_ORE = 0.0  # öre/kWh — negative or zero spot price, "free"
+DEFAULT_CHEAP_PRICE_PERCENTILE = 0.5  # tier 2 "good conditions" — cheaper half of today
+DEFAULT_VERY_CHEAP_PRICE_PERCENTILE = 0.15  # tier 3 "very cheap" — proposed, unconfirmed
 DEFAULT_MIN_SOLAR_SURPLUS_KW = 0.0
 
 
@@ -86,7 +101,7 @@ class SchedulerDecision:
     """Whether EV charging may happen at all right now.
 
     This is a gate, not a power-level decision — when charging_allowed is
-    True, the caller (Fas 5b's poll loop) proceeds to
+    True, the caller (backend/app.py's _poll_ev_charging) proceeds to
     core.governor.peak_governor.decide() to work out how much current is
     safe. When it's False, the caller pauses/keeps-paused the session
     without asking peak_governor. When it's None, there isn't enough data
@@ -96,11 +111,21 @@ class SchedulerDecision:
 
     status: str
     # "no_data" | "not_plugged_in" | "blocked_battery_discharging"
-    # | "blocked_above_cap" | "allowed_below_cap" | "allowed_override"
-    # | "allowed_solar_surplus" | "allowed_low_price"
+    # | "already_full" | "allowed_override" | "allowed_floor_unconditional"
+    # | "allowed_mid_cheap_price" | "allowed_mid_solar_surplus"
+    # | "blocked_mid_tier_waiting" | "allowed_top_cheap_price"
+    # | "allowed_top_solar_surplus" | "blocked_top_tier_waiting"
     charging_allowed: bool | None
     override_should_reset: bool
     reason: str
+    # Set only on "allowed_mid_solar_surplus"/"allowed_top_solar_surplus" —
+    # the live solar_surplus_kw that justified this tick's decision, so the
+    # caller (peak_governor layer) can size Zaptec's current to what the
+    # sun is actually giving instead of jumping straight to the configured
+    # max current. None on every other status, including when charging is
+    # allowed for a price reason — a price-based allowance has no natural
+    # power ceiling of its own, so the caller uses its normal max current.
+    solar_surplus_kw: float | None = None
 
 
 def decide(
@@ -113,9 +138,11 @@ def decide(
     solar_surplus_kw: float | None,
     spot_price_ore_per_kwh: float | None,
     today_prices_ore_per_kwh: list[float] | None = None,
-    soc_cap_percent: float = DEFAULT_SOC_CAP_PERCENT,
+    floor_soc_cap_percent: float = DEFAULT_FLOOR_SOC_CAP_PERCENT,
+    mid_soc_cap_percent: float = DEFAULT_MID_SOC_CAP_PERCENT,
     low_price_threshold_ore: float = DEFAULT_LOW_PRICE_THRESHOLD_ORE,
     cheap_price_percentile: float = DEFAULT_CHEAP_PRICE_PERCENTILE,
+    very_cheap_price_percentile: float = DEFAULT_VERY_CHEAP_PRICE_PERCENTILE,
     min_solar_surplus_kw: float = DEFAULT_MIN_SOLAR_SURPLUS_KW,
 ) -> SchedulerDecision:
     """Decide whether EV charging may run this cycle.
@@ -124,9 +151,8 @@ def decide(
     ev_soc_percent/plug_connected/battery_discharging (from HA sensors),
     solar_surplus_kw/spot_price/today_prices (from the price+solar
     readings core.bess already has), was_plug_connected and
-    override_requested (from whatever small piece of state Fas 5b keeps
-    between polls — the plug's previous reading and the override flag a
-    settings/UI action set), and applies whatever comes back.
+    override_requested (from whatever small piece of state _poll_ev_charging
+    keeps between polls), and applies whatever comes back.
 
     override_should_reset tells the caller a new plugged-in session just
     started (plug_connected is True and wasn't already known True — False
@@ -137,10 +163,6 @@ def decide(
     override_requested says, since the caller hasn't had a chance to
     persist the reset yet.
     """
-    # was_plug_connected is not True (False, or None e.g. first poll after a
-    # restart) both count as "wasn't already connected" — an unknown prior
-    # state must not be trusted to mean an override survives from an
-    # earlier session.
     override_should_reset = plug_connected is True and was_plug_connected is not True
     effective_override = override_requested and not override_should_reset
 
@@ -168,9 +190,11 @@ def decide(
         solar_surplus_kw=solar_surplus_kw,
         spot_price_ore_per_kwh=spot_price_ore_per_kwh,
         today_prices_ore_per_kwh=today_prices_ore_per_kwh,
-        soc_cap_percent=soc_cap_percent,
+        floor_soc_cap_percent=floor_soc_cap_percent,
+        mid_soc_cap_percent=mid_soc_cap_percent,
         low_price_threshold_ore=low_price_threshold_ore,
         cheap_price_percentile=cheap_price_percentile,
+        very_cheap_price_percentile=very_cheap_price_percentile,
         min_solar_surplus_kw=min_solar_surplus_kw,
     )
 
@@ -184,9 +208,11 @@ def _decide_plugged_in(
     solar_surplus_kw: float | None,
     spot_price_ore_per_kwh: float | None,
     today_prices_ore_per_kwh: list[float] | None,
-    soc_cap_percent: float,
+    floor_soc_cap_percent: float,
+    mid_soc_cap_percent: float,
     low_price_threshold_ore: float,
     cheap_price_percentile: float,
+    very_cheap_price_percentile: float,
     min_solar_surplus_kw: float,
 ) -> SchedulerDecision:
     if ev_soc_percent is None or battery_discharging is None:
@@ -197,7 +223,7 @@ def _decide_plugged_in(
             reason="EV SOC or battery-discharging reading unavailable",
         )
 
-    # Rule 4 — hard block, checked first, overrides price/solar/override.
+    # Rule — hard block, checked first, overrides everything below it.
     if battery_discharging:
         return SchedulerDecision(
             status="blocked_battery_discharging",
@@ -206,72 +232,8 @@ def _decide_plugged_in(
             reason="home battery is discharging right now — never battery -> EV",
         )
 
-    if ev_soc_percent < soc_cap_percent:
-        return _decide_below_cap(
-            spot_price_ore_per_kwh=spot_price_ore_per_kwh,
-            today_prices_ore_per_kwh=today_prices_ore_per_kwh,
-            cheap_price_percentile=cheap_price_percentile,
-            override_should_reset=override_should_reset,
-        )
-
-    return _decide_at_or_above_cap(
-        effective_override=effective_override,
-        solar_surplus_kw=solar_surplus_kw,
-        spot_price_ore_per_kwh=spot_price_ore_per_kwh,
-        low_price_threshold_ore=low_price_threshold_ore,
-        min_solar_surplus_kw=min_solar_surplus_kw,
-        override_should_reset=override_should_reset,
-    )
-
-
-def _decide_below_cap(
-    *,
-    spot_price_ore_per_kwh: float | None,
-    today_prices_ore_per_kwh: list[float] | None,
-    cheap_price_percentile: float,
-    override_should_reset: bool,
-) -> SchedulerDecision:
-    if spot_price_ore_per_kwh is None or not today_prices_ore_per_kwh:
-        return SchedulerDecision(
-            status="no_data",
-            charging_allowed=None,
-            override_should_reset=override_should_reset,
-            reason="no price data to rank today's cheap hours",
-        )
-
-    threshold = _percentile(today_prices_ore_per_kwh, cheap_price_percentile)
-    if spot_price_ore_per_kwh <= threshold:
-        return SchedulerDecision(
-            status="allowed_below_cap",
-            charging_allowed=True,
-            override_should_reset=override_should_reset,
-            reason=(
-                f"below cap, price {spot_price_ore_per_kwh:.1f} öre "
-                f"<= {threshold:.1f} öre (cheapest "
-                f"{cheap_price_percentile:.0%} of today)"
-            ),
-        )
-
-    return SchedulerDecision(
-        status="allowed_below_cap",
-        charging_allowed=False,
-        override_should_reset=override_should_reset,
-        reason=(
-            f"below cap but price {spot_price_ore_per_kwh:.1f} öre > "
-            f"{threshold:.1f} öre — waiting for a cheaper hour"
-        ),
-    )
-
-
-def _decide_at_or_above_cap(
-    *,
-    effective_override: bool,
-    solar_surplus_kw: float | None,
-    spot_price_ore_per_kwh: float | None,
-    low_price_threshold_ore: float,
-    min_solar_surplus_kw: float,
-    override_should_reset: bool,
-) -> SchedulerDecision:
+    # Override — checked before any tier, so it lifts ALL of them, not just
+    # whichever tier the car happens to be sitting in right now.
     if effective_override:
         return SchedulerDecision(
             status="allowed_override",
@@ -280,15 +242,93 @@ def _decide_at_or_above_cap(
             reason="manual override active for this session — cap lifted to 100%",
         )
 
-    if solar_surplus_kw is not None and solar_surplus_kw > min_solar_surplus_kw:
+    if ev_soc_percent >= 100:
         return SchedulerDecision(
-            status="allowed_solar_surplus",
+            status="already_full",
+            charging_allowed=False,
+            override_should_reset=override_should_reset,
+            reason="EV SOC already at/above 100% — nothing to charge",
+        )
+
+    if ev_soc_percent < floor_soc_cap_percent:
+        return SchedulerDecision(
+            status="allowed_floor_unconditional",
             charging_allowed=True,
             override_should_reset=override_should_reset,
             reason=(
-                f"above cap, but {solar_surplus_kw:.2f}kW solar surplus would "
-                "otherwise be exported"
+                f"SOC {ev_soc_percent:.1f}% below floor "
+                f"{floor_soc_cap_percent:.0f}% — charging unconditionally, "
+                "no price/solar check"
             ),
+        )
+
+    if ev_soc_percent < mid_soc_cap_percent:
+        return _decide_tier(
+            tier_label="mid",
+            price_percentile=cheap_price_percentile,
+            solar_surplus_kw=solar_surplus_kw,
+            spot_price_ore_per_kwh=spot_price_ore_per_kwh,
+            today_prices_ore_per_kwh=today_prices_ore_per_kwh,
+            low_price_threshold_ore=low_price_threshold_ore,
+            min_solar_surplus_kw=min_solar_surplus_kw,
+            override_should_reset=override_should_reset,
+            tier_description=(
+                f"SOC {ev_soc_percent:.1f}% in mid tier "
+                f"[{floor_soc_cap_percent:.0f}-{mid_soc_cap_percent:.0f}%)"
+            ),
+        )
+
+    return _decide_tier(
+        tier_label="top",
+        price_percentile=very_cheap_price_percentile,
+        solar_surplus_kw=solar_surplus_kw,
+        spot_price_ore_per_kwh=spot_price_ore_per_kwh,
+        today_prices_ore_per_kwh=today_prices_ore_per_kwh,
+        low_price_threshold_ore=low_price_threshold_ore,
+        min_solar_surplus_kw=min_solar_surplus_kw,
+        override_should_reset=override_should_reset,
+        tier_description=f"SOC {ev_soc_percent:.1f}% in top tier [{mid_soc_cap_percent:.0f}-100%)",
+    )
+
+
+def _decide_tier(
+    *,
+    tier_label: str,
+    price_percentile: float,
+    solar_surplus_kw: float | None,
+    spot_price_ore_per_kwh: float | None,
+    today_prices_ore_per_kwh: list[float] | None,
+    low_price_threshold_ore: float,
+    min_solar_surplus_kw: float,
+    override_should_reset: bool,
+    tier_description: str,
+) -> SchedulerDecision:
+    """Shared "good/very-cheap conditions" check for tiers 2 and 3.
+
+    Both tiers ask the same two questions — is there solar surplus, or is
+    the price cheap enough (either in today's percentile ranking, or an
+    absolute near-zero/negative price)? Only the percentile threshold
+    differs (cheap_price_percentile for mid, very_cheap_price_percentile
+    for top) — the absolute low_price_threshold_ore check and the solar
+    check are identical for both, since a literally free/negative price or
+    a genuine solar surplus satisfies "good conditions" AND "very cheap or
+    free" at once.
+
+    Solar is checked first and, if it's what justifies the decision, is
+    carried on the returned SchedulerDecision.solar_surplus_kw so the
+    caller can size Zaptec's current to the actual surplus instead of the
+    configured max current — see that field's own docstring.
+    """
+    if solar_surplus_kw is not None and solar_surplus_kw > min_solar_surplus_kw:
+        return SchedulerDecision(
+            status=f"allowed_{tier_label}_solar_surplus",
+            charging_allowed=True,
+            override_should_reset=override_should_reset,
+            reason=(
+                f"{tier_description}, but {solar_surplus_kw:.2f}kW solar "
+                "surplus would otherwise be exported"
+            ),
+            solar_surplus_kw=solar_surplus_kw,
         )
 
     if (
@@ -296,20 +336,34 @@ def _decide_at_or_above_cap(
         and spot_price_ore_per_kwh <= low_price_threshold_ore
     ):
         return SchedulerDecision(
-            status="allowed_low_price",
+            status=f"allowed_{tier_label}_cheap_price",
             charging_allowed=True,
             override_should_reset=override_should_reset,
             reason=(
-                f"above cap, but spot price {spot_price_ore_per_kwh:.1f} öre "
-                f"<= {low_price_threshold_ore:.1f} öre threshold"
+                f"{tier_description}, spot price {spot_price_ore_per_kwh:.1f} "
+                f"öre <= {low_price_threshold_ore:.1f} öre (free/negative)"
             ),
         )
 
+    if spot_price_ore_per_kwh is not None and today_prices_ore_per_kwh:
+        threshold = _percentile(today_prices_ore_per_kwh, price_percentile)
+        if spot_price_ore_per_kwh <= threshold:
+            return SchedulerDecision(
+                status=f"allowed_{tier_label}_cheap_price",
+                charging_allowed=True,
+                override_should_reset=override_should_reset,
+                reason=(
+                    f"{tier_description}, price {spot_price_ore_per_kwh:.1f} öre "
+                    f"<= {threshold:.1f} öre (cheapest {price_percentile:.0%} "
+                    "of today)"
+                ),
+            )
+
     return SchedulerDecision(
-        status="blocked_above_cap",
+        status=f"blocked_{tier_label}_tier_waiting",
         charging_allowed=False,
         override_should_reset=override_should_reset,
-        reason="at/above SOC cap, no solar surplus or low-price exception proven",
+        reason=f"{tier_description}, no solar surplus or cheap-price exception proven",
     )
 
 

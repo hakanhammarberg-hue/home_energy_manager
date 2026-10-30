@@ -14,6 +14,7 @@ from core.governor.peak_governor import (
     ZAPTEC_NORMAL_MAX_CURRENT,
     decide,
     decide_nibe_effektvakt,
+    solar_surplus_current_a,
 )
 
 # ---------------------------------------------------------------------------
@@ -252,3 +253,56 @@ def test_nibe_constants_match_confirmed_values():
     assert NIBE_EFFEKTVAKT_FLOOR_KW == 1.0
     assert ZAPTEC_FLOOR_CURRENT == 6
     assert ZAPTEC_NORMAL_MAX_CURRENT == 16
+
+
+# ---------------------------------------------------------------------------
+# solar_surplus_current_a() — Fas 5d (2026-10-30), the live-solar-to-current
+# bridge core.zaptec.scheduler's "..._solar_surplus" statuses hand off to
+# backend/app.py's _poll_peak_governor.
+# ---------------------------------------------------------------------------
+
+
+def test_solar_surplus_current_a_zero_surplus_clamps_to_floor():
+    # 0kW surplus still asks for the charger's own minimum, not 0A — a
+    # fractional/zero target is physically meaningless to a Zaptec.
+    assert solar_surplus_current_a(0.0) == 6
+
+
+def test_solar_surplus_current_a_small_surplus_clamps_to_floor():
+    # 1.5kW / (230V * 3 phases) = ~2.17A — below the 6A floor, so it still
+    # clamps up rather than asking for a fractional/near-zero current.
+    assert solar_surplus_current_a(1.5) == 6
+
+
+def test_solar_surplus_current_a_mid_surplus_rounds_down():
+    # 5.0kW / (230V * 3 phases) = ~7.246A -> rounds DOWN to 7A, never up,
+    # so the charger never draws more than the surplus actually implies.
+    assert solar_surplus_current_a(5.0) == 7
+
+
+def test_solar_surplus_current_a_exact_max_current():
+    # 230V * 3 phases * 16A = 11.04kW exactly -> 16.0A, no rounding loss.
+    assert solar_surplus_current_a(11.04) == 16
+
+
+def test_solar_surplus_current_a_large_surplus_clamps_to_max_current():
+    # A big surplus (e.g. a sunny day well past what the 16A/3-phase
+    # installation can draw) must never ask for more than the real
+    # installation limit.
+    assert solar_surplus_current_a(20.0) == 16
+
+
+def test_solar_surplus_current_a_respects_custom_bounds():
+    # The caller (_poll_peak_governor) passes max_current=ev_max_current_a
+    # (the user's configured ceiling, which may be below the installation
+    # max) rather than relying on the default — confirm overrides are
+    # actually honored, not just accepted and ignored.
+    assert solar_surplus_current_a(3.0, floor_current=2, max_current=10) == 4
+    assert solar_surplus_current_a(0.1, floor_current=2, max_current=10) == 2
+    assert solar_surplus_current_a(50.0, floor_current=2, max_current=10) == 10
+
+
+def test_solar_surplus_current_a_respects_custom_voltage_and_phases():
+    # Single-phase household (230V * 1 phase) instead of the real
+    # 3-phase installation — confirms the formula, not just the defaults.
+    assert solar_surplus_current_a(2.3, voltage=230, phases=1) == 10

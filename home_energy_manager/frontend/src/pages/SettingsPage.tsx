@@ -105,12 +105,21 @@ const SettingsPage: React.FC = () => {
   // /api/ev-scheduler/override), not saved from this page.
   const [evSchedulerEnabled, setEvSchedulerEnabled] = useState(false);
   const [savedEvSchedulerEnabled, setSavedEvSchedulerEnabled] = useState(false);
-  const [evSocCapPercent, setEvSocCapPercent] = useState(60.0);
-  const [savedEvSocCapPercent, setSavedEvSocCapPercent] = useState(60.0);
+  // Fas 5d (2026-10-30): the old single evSocCapPercent is gone — see
+  // core/zaptec/scheduler.py's module docstring for the three-tier model
+  // (floor/mid/top) these two fields drive instead.
+  const [evFloorSocCapPercent, setEvFloorSocCapPercent] = useState(40.0);
+  const [savedEvFloorSocCapPercent, setSavedEvFloorSocCapPercent] = useState(40.0);
+  const [evMidSocCapPercent, setEvMidSocCapPercent] = useState(75.0);
+  const [savedEvMidSocCapPercent, setSavedEvMidSocCapPercent] = useState(75.0);
   const [evLowPriceThresholdOre, setEvLowPriceThresholdOre] = useState(0.0);
   const [savedEvLowPriceThresholdOre, setSavedEvLowPriceThresholdOre] = useState(0.0);
   const [evCheapPricePercentile, setEvCheapPricePercentile] = useState(0.5);
   const [savedEvCheapPricePercentile, setSavedEvCheapPricePercentile] = useState(0.5);
+  const [evVeryCheapPricePercentile, setEvVeryCheapPricePercentile] = useState(0.15);
+  const [savedEvVeryCheapPricePercentile, setSavedEvVeryCheapPricePercentile] = useState(0.15);
+  const [evMinSolarSurplusKw, setEvMinSolarSurplusKw] = useState(0.0);
+  const [savedEvMinSolarSurplusKw, setSavedEvMinSolarSurplusKw] = useState(0.0);
   // Fas 4b: Nibe F750 heat-pump comfort levers. Same feature-flag reasoning
   // as the governor/EV scheduler above — writes are already gated by the
   // shared demo_mode/test_mode flag via NibeController.test_mode.
@@ -218,9 +227,12 @@ const SettingsPage: React.FC = () => {
       governorTargetKw !== savedGovernorTargetKw ||
       governorEvMaxCurrentA !== savedGovernorEvMaxCurrentA ||
       evSchedulerEnabled !== savedEvSchedulerEnabled ||
-      evSocCapPercent !== savedEvSocCapPercent ||
+      evFloorSocCapPercent !== savedEvFloorSocCapPercent ||
+      evMidSocCapPercent !== savedEvMidSocCapPercent ||
       evLowPriceThresholdOre !== savedEvLowPriceThresholdOre ||
       evCheapPricePercentile !== savedEvCheapPricePercentile ||
+      evVeryCheapPricePercentile !== savedEvVeryCheapPricePercentile ||
+      evMinSolarSurplusKw !== savedEvMinSolarSurplusKw ||
       nibeEnabled !== savedNibeEnabled ||
       nibeDhwLuxuryEnabled !== savedNibeDhwLuxuryEnabled ||
       nibeCheapPricePercentile !== savedNibeCheapPricePercentile ||
@@ -381,12 +393,18 @@ const SettingsPage: React.FC = () => {
       const evSched = s.evScheduler ?? {};
       setEvSchedulerEnabled(evSched.enabled ?? false);
       setSavedEvSchedulerEnabled(evSched.enabled ?? false);
-      setEvSocCapPercent(evSched.socCapPercent ?? 60.0);
-      setSavedEvSocCapPercent(evSched.socCapPercent ?? 60.0);
+      setEvFloorSocCapPercent(evSched.floorSocCapPercent ?? 40.0);
+      setSavedEvFloorSocCapPercent(evSched.floorSocCapPercent ?? 40.0);
+      setEvMidSocCapPercent(evSched.midSocCapPercent ?? 75.0);
+      setSavedEvMidSocCapPercent(evSched.midSocCapPercent ?? 75.0);
       setEvLowPriceThresholdOre(evSched.lowPriceThresholdOre ?? 0.0);
       setSavedEvLowPriceThresholdOre(evSched.lowPriceThresholdOre ?? 0.0);
       setEvCheapPricePercentile(evSched.cheapPricePercentile ?? 0.5);
       setSavedEvCheapPricePercentile(evSched.cheapPricePercentile ?? 0.5);
+      setEvVeryCheapPricePercentile(evSched.veryCheapPricePercentile ?? 0.15);
+      setSavedEvVeryCheapPricePercentile(evSched.veryCheapPricePercentile ?? 0.15);
+      setEvMinSolarSurplusKw(evSched.minSolarSurplusKw ?? 0.0);
+      setSavedEvMinSolarSurplusKw(evSched.minSolarSurplusKw ?? 0.0);
 
       const nibe = s.nibe ?? {};
       setNibeEnabled(nibe.enabled ?? false);
@@ -735,9 +753,12 @@ const SettingsPage: React.FC = () => {
         },
         evScheduler: {
           enabled: evSchedulerEnabled,
-          socCapPercent: evSocCapPercent,
+          floorSocCapPercent: evFloorSocCapPercent,
+          midSocCapPercent: evMidSocCapPercent,
           lowPriceThresholdOre: evLowPriceThresholdOre,
           cheapPricePercentile: evCheapPricePercentile,
+          veryCheapPricePercentile: evVeryCheapPricePercentile,
+          minSolarSurplusKw: evMinSolarSurplusKw,
         },
         nibe: {
           enabled: nibeEnabled,
@@ -766,9 +787,12 @@ const SettingsPage: React.FC = () => {
       setSavedGovernorTargetKw(governorTargetKw);
       setSavedGovernorEvMaxCurrentA(governorEvMaxCurrentA);
       setSavedEvSchedulerEnabled(evSchedulerEnabled);
-      setSavedEvSocCapPercent(evSocCapPercent);
+      setSavedEvFloorSocCapPercent(evFloorSocCapPercent);
+      setSavedEvMidSocCapPercent(evMidSocCapPercent);
       setSavedEvLowPriceThresholdOre(evLowPriceThresholdOre);
       setSavedEvCheapPricePercentile(evCheapPricePercentile);
+      setSavedEvVeryCheapPricePercentile(evVeryCheapPricePercentile);
+      setSavedEvMinSolarSurplusKw(evMinSolarSurplusKw);
       setSavedNibeEnabled(nibeEnabled);
       setSavedNibeDhwLuxuryEnabled(nibeDhwLuxuryEnabled);
       setSavedNibeCheapPricePercentile(nibeCheapPricePercentile);
@@ -1035,33 +1059,54 @@ const SettingsPage: React.FC = () => {
                 </p>
               </SectionCard>
 
-              {/* Fas 5c: EV price/SOC/solar scheduler */}
+              {/* Fas 5d: EV price/SOC/solar scheduler — three-tier SOC model */}
               <SectionCard
                 title="EV-laddning (pris/SOC/sol)"
-                description="Laddar bilen bara till SOC-taket om inte solöverskott finns eller priset är mycket lågt. Under taket laddas bara under dagens billigare timmar. Override-knappen för att ladda till 100 % finns på Dashboard-kortet, inte här."
+                description="Tre nivåer: under golvet laddas bilen alltid, oavsett pris eller sol. Mellan golv och mitt-tak krävs billigt pris ELLER solöverskott. Över mitt-taket, upp till 100 %, krävs gratis/väldigt billigt pris ELLER solöverskott. Override-knappen för att ladda till 100 % oavsett nivå finns på Dashboard-kortet, inte här."
               >
                 {toggle('Aktiverad', evSchedulerEnabled, setEvSchedulerEnabled)}
-                {numField('SOC-tak', evSocCapPercent, setEvSocCapPercent, {
-                  min: 1,
+                {numField('Golv — ladda alltid upp till', evFloorSocCapPercent, setEvFloorSocCapPercent, {
+                  min: 0,
+                  max: 100,
+                  step: 1,
+                  unit: '%',
+                })}
+                {numField('Mitt-tak — "goda förutsättningar" upp till', evMidSocCapPercent, setEvMidSocCapPercent, {
+                  min: 0,
                   max: 100,
                   step: 1,
                   unit: '%',
                 })}
                 {numField(
-                  'Lågprisgräns (över taket)',
+                  'Andel billigaste timmar (golv–mitt-tak)',
+                  evCheapPricePercentile,
+                  setEvCheapPricePercentile,
+                  { min: 0, max: 1, step: 0.05 },
+                )}
+                {numField(
+                  'Andel billigaste timmar (mitt-tak–100 %)',
+                  evVeryCheapPricePercentile,
+                  setEvVeryCheapPricePercentile,
+                  { min: 0, max: 1, step: 0.05 },
+                )}
+                {numField(
+                  'Gratisgräns (öre/kWh, gäller båda övre nivåerna)',
                   evLowPriceThresholdOre,
                   setEvLowPriceThresholdOre,
                   { min: -1000, max: 1000, step: 1, unit: 'öre/kWh' },
                 )}
                 {numField(
-                  'Andel billigaste timmar (under taket)',
-                  evCheapPricePercentile,
-                  setEvCheapPricePercentile,
-                  { min: 0, max: 1, step: 0.05 },
+                  'Min. solöverskott för att ladda (över golvet)',
+                  evMinSolarSurplusKw,
+                  setEvMinSolarSurplusKw,
+                  { min: 0, max: 20, step: 0.1, unit: 'kW' },
                 )}
                 <p className="text-xs text-gray-500 dark:text-gray-400">
                   Denna brytare styr bara om schemaläggaren är aktiv — inte samma sak som Demo
                   Mode ovan. Batteriet laddar aldrig ur till bilen oavsett dessa inställningar.
+                  När laddning tillåts specifikt på grund av solöverskott (inte pris eller
+                  golvet) begränsas laddströmmen till ungefär det överskottet räcker till,
+                  istället för att dra Effektvaktens fulla "Max laddström" direkt.
                 </p>
               </SectionCard>
 

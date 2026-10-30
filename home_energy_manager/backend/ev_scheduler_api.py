@@ -38,13 +38,20 @@ def _status_payload(bess_controller: Any) -> dict:
     return {
         "enabled": settings.get("enabled", False),
         "evSocPercent": getattr(bess_controller, "ev_scheduler_last_ev_soc_percent", None),
-        "socCapPercent": settings.get("soc_cap_percent"),
+        # Fas 5d (2026-10-30): the old single socCapPercent is gone — see
+        # core/zaptec/scheduler.py's module docstring for the three-tier
+        # model these two replace it with.
+        "floorSocCapPercent": settings.get("floor_soc_cap_percent"),
+        "midSocCapPercent": settings.get("mid_soc_cap_percent"),
         "lowPriceThresholdOre": settings.get("low_price_threshold_ore"),
         "cheapPricePercentile": settings.get("cheap_price_percentile"),
+        "veryCheapPricePercentile": settings.get("very_cheap_price_percentile"),
+        "minSolarSurplusKw": settings.get("min_solar_surplus_kw"),
         "overrideRequested": settings.get("override_requested", False),
         "status": decision.status if decision is not None else None,
         "chargingAllowed": decision.charging_allowed if decision is not None else None,
         "reason": decision.reason if decision is not None else None,
+        "solarSurplusKw": decision.solar_surplus_kw if decision is not None else None,
         # Added 2026-09-29: ground truth independent of `enabled`/`status`/
         # `chargingAllowed` above (which are all about whether THIS APP is
         # gating charging) — see app.py's _poll_ev_charging for why these

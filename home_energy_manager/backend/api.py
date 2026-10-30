@@ -682,15 +682,58 @@ async def patch_settings(updates: dict):
                     )
 
             if store_key == "ev_scheduler":
-                soc_cap = snake_data.get("soc_cap_percent")
-                if soc_cap is not None and (
-                    not isinstance(soc_cap, (int, float))
-                    or isinstance(soc_cap, bool)
-                    or not (0 < soc_cap <= 100)
+                floor_cap = snake_data.get("floor_soc_cap_percent")
+                if floor_cap is not None and (
+                    not isinstance(floor_cap, (int, float))
+                    or isinstance(floor_cap, bool)
+                    or not (0 < floor_cap <= 100)
                 ):
                     raise HTTPException(
                         status_code=422,
-                        detail="ev_scheduler.soc_cap_percent must be between 0 and 100",
+                        detail="ev_scheduler.floor_soc_cap_percent must be between 0 and 100",
+                    )
+                mid_cap = snake_data.get("mid_soc_cap_percent")
+                if mid_cap is not None and (
+                    not isinstance(mid_cap, (int, float))
+                    or isinstance(mid_cap, bool)
+                    or not (0 < mid_cap <= 100)
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="ev_scheduler.mid_soc_cap_percent must be between 0 and 100",
+                    )
+                # Cross-validation, same "floor below ceiling" shape as
+                # nibe's effektvakt floor/baseline check — checked against
+                # EFFECTIVE values (this request's new value if provided,
+                # otherwise what's already saved) so a partial PATCH that
+                # only touches one of the two fields is still validated
+                # against the real resulting state, not just the delta.
+                ev_scheduler_current = bess_controller.settings_store.get_section(
+                    "ev_scheduler"
+                )
+                effective_floor = (
+                    floor_cap if floor_cap is not None else ev_scheduler_current.get(
+                        "floor_soc_cap_percent", 40.0
+                    )
+                )
+                effective_mid = (
+                    mid_cap if mid_cap is not None else ev_scheduler_current.get(
+                        "mid_soc_cap_percent", 75.0
+                    )
+                )
+                if (
+                    isinstance(effective_floor, (int, float))
+                    and not isinstance(effective_floor, bool)
+                    and isinstance(effective_mid, (int, float))
+                    and not isinstance(effective_mid, bool)
+                    and effective_floor >= effective_mid
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "ev_scheduler.floor_soc_cap_percent must be lower than "
+                            "mid_soc_cap_percent"
+                        ),
                     )
                 low_price = snake_data.get("low_price_threshold_ore")
                 if low_price is not None and (
@@ -712,6 +755,29 @@ async def patch_settings(updates: dict):
                         detail=(
                             "ev_scheduler.cheap_price_percentile must be between 0 and 1"
                         ),
+                    )
+                very_cheap_percentile = snake_data.get("very_cheap_price_percentile")
+                if very_cheap_percentile is not None and (
+                    not isinstance(very_cheap_percentile, (int, float))
+                    or isinstance(very_cheap_percentile, bool)
+                    or not (0 <= very_cheap_percentile <= 1)
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "ev_scheduler.very_cheap_price_percentile must be "
+                            "between 0 and 1"
+                        ),
+                    )
+                min_solar = snake_data.get("min_solar_surplus_kw")
+                if min_solar is not None and (
+                    not isinstance(min_solar, (int, float))
+                    or isinstance(min_solar, bool)
+                    or min_solar < 0
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="ev_scheduler.min_solar_surplus_kw must be 0 or greater",
                     )
 
             if store_key == "battery_override":

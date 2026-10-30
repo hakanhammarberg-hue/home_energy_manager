@@ -3,46 +3,48 @@ import { StatusCard } from './SystemStatusCard';
 import { useEvSchedulerStatus, EvSchedulerStatusResponse } from '../hooks/useEvSchedulerStatus';
 
 // Swedish labels for scheduler.decide()'s status values
-// (core/zaptec/scheduler.py), plus the two states that never come from
-// decide() itself: scheduler off entirely, and on but not yet ticked once
-// since startup. "allowed_below_cap" alone is ambiguous — decide() returns
-// it both when this hour is cheap enough to charge AND when it's waiting
-// for a cheaper one (see that module's _decide_below_cap) — so it's
-// resolved below using chargingAllowed instead of being a plain lookup.
+// (core/zaptec/scheduler.py's three-tier model, Fas 5d 2026-10-30), plus
+// the one state that never comes from decide() itself: on but not yet
+// ticked once since startup (status === null).
 const STATUS_LABELS: Record<string, string> = {
   no_data: 'Ingen data',
   not_plugged_in: 'Ej inkopplad',
   blocked_battery_discharging: 'Blockerad — batteriet laddar ur',
-  blocked_above_cap: 'Blockerad — över SOC-tak',
+  already_full: 'Fulladdad',
   allowed_override: 'Laddar — override aktiv',
-  allowed_solar_surplus: 'Laddar — soköverskott',
-  allowed_low_price: 'Laddar — lågt pris',
+  allowed_floor_unconditional: 'Laddar — under golvet',
+  allowed_mid_cheap_price: 'Laddar — billig timme',
+  allowed_mid_solar_surplus: 'Laddar — solöverskott',
+  blocked_mid_tier_waiting: 'Väntar — mitt-tak, inget undantag än',
+  allowed_top_cheap_price: 'Laddar — mycket billig timme',
+  allowed_top_solar_surplus: 'Laddar — solöverskott',
+  blocked_top_tier_waiting: 'Väntar — nära fullt, inget undantag än',
 };
 
 const STATUS_COLORS: Record<string, 'blue' | 'green' | 'yellow' | 'red' | 'purple'> = {
   no_data: 'red',
   not_plugged_in: 'blue',
   blocked_battery_discharging: 'yellow',
-  blocked_above_cap: 'yellow',
+  already_full: 'blue',
   allowed_override: 'green',
-  allowed_solar_surplus: 'green',
-  allowed_low_price: 'green',
+  allowed_floor_unconditional: 'green',
+  allowed_mid_cheap_price: 'green',
+  allowed_mid_solar_surplus: 'green',
+  blocked_mid_tier_waiting: 'blue',
+  allowed_top_cheap_price: 'green',
+  allowed_top_solar_surplus: 'green',
+  blocked_top_tier_waiting: 'blue',
 };
 
-function statusLabel(status: EvSchedulerStatusResponse['status'], chargingAllowed: boolean | null): string {
+function statusLabel(status: EvSchedulerStatusResponse['status']): string {
   if (status === null) return 'Väntar på första mätningen…';
-  if (status === 'allowed_below_cap') {
-    return chargingAllowed ? 'Laddar — billig timme' : 'Väntar på billigare timme';
-  }
   return STATUS_LABELS[status] ?? status;
 }
 
 function statusColor(
   status: EvSchedulerStatusResponse['status'],
-  chargingAllowed: boolean | null,
 ): 'blue' | 'green' | 'yellow' | 'red' | 'purple' {
   if (status === null) return 'blue';
-  if (status === 'allowed_below_cap') return chargingAllowed ? 'green' : 'blue';
   return STATUS_COLORS[status] ?? 'blue';
 }
 
@@ -58,18 +60,18 @@ export default function EvSchedulerStatusCard() {
   const {
     enabled,
     evSocPercent,
-    socCapPercent,
+    floorSocCapPercent,
+    midSocCapPercent,
     overrideRequested,
     status,
-    chargingAllowed,
     reason,
     error,
     requestingOverride,
     requestOverride,
   } = useEvSchedulerStatus();
 
-  const keyValue = !enabled ? 'Av' : statusLabel(status, chargingAllowed);
-  const color = !enabled ? 'blue' : statusColor(status, chargingAllowed);
+  const keyValue = !enabled ? 'Av' : statusLabel(status);
+  const color = !enabled ? 'blue' : statusColor(status);
 
   return (
     <StatusCard
@@ -93,8 +95,10 @@ export default function EvSchedulerStatusCard() {
           unit: '%',
         },
         {
-          label: 'SOC-tak',
-          value: socCapPercent !== null ? socCapPercent.toFixed(0) : '—',
+          label: 'Golv / Mitt-tak',
+          value: `${floorSocCapPercent !== null ? floorSocCapPercent.toFixed(0) : '—'} / ${
+            midSocCapPercent !== null ? midSocCapPercent.toFixed(0) : '—'
+          }`,
           unit: '%',
         },
       ]}

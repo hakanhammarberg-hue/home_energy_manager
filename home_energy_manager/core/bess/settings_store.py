@@ -616,14 +616,24 @@ class SettingsStore:
             # Fas 5b (2026-08-31) — off by default, same as governor. Values
             # match core.zaptec.scheduler's DEFAULT_* constants (not imported,
             # same reasoning as governor's target_kw comment above: avoid a
-            # backend/core.bess → core.zaptec dependency for four numbers).
+            # backend/core.bess → core.zaptec dependency for these numbers).
             # override_requested has no UI to set it yet (Fas 5c) — it's here
             # so the schema/defaults are ready when that toggle exists.
+            # Fas 5d (2026-10-30): soc_cap_percent (Fas 5a's single cap)
+            # replaced by the three-tier model — floor_soc_cap_percent/
+            # mid_soc_cap_percent, plus very_cheap_price_percentile for the
+            # new top tier and min_solar_surplus_kw (previously hardcoded to
+            # scheduler.py's DEFAULT_MIN_SOLAR_SURPLUS_KW and never
+            # settings-driven at all). See core/zaptec/scheduler.py's module
+            # docstring for the full Håkan-confirmed rule set these encode.
             "ev_scheduler": {
                 "enabled": False,
-                "soc_cap_percent": 60.0,
+                "floor_soc_cap_percent": 40.0,
+                "mid_soc_cap_percent": 75.0,
                 "low_price_threshold_ore": 0.0,
                 "cheap_price_percentile": 0.5,
+                "very_cheap_price_percentile": 0.15,
+                "min_solar_surplus_kw": 0.0,
                 "override_requested": False,
             },
             # Fas 4a (2026-09-20) — off by default, same demo-first
@@ -1029,16 +1039,51 @@ class SettingsStore:
             }
             changed = True
 
-        # --- ev_scheduler section (added Fas 5b, 2026-08-31) ---
+        # --- ev_scheduler section (added Fas 5b, 2026-08-31; moved to a
+        # three-tier SOC model Fas 5d, 2026-10-30 — see
+        # core/zaptec/scheduler.py's module docstring) ---
         if "ev_scheduler" not in self.data:
             self.data["ev_scheduler"] = {
                 "enabled": False,
-                "soc_cap_percent": 60.0,
+                "floor_soc_cap_percent": 40.0,
+                "mid_soc_cap_percent": 75.0,
                 "low_price_threshold_ore": 0.0,
                 "cheap_price_percentile": 0.5,
+                "very_cheap_price_percentile": 0.15,
+                "min_solar_surplus_kw": 0.0,
                 "override_requested": False,
             }
             changed = True
+        elif isinstance(self.data.get("ev_scheduler"), dict):
+            ev_section = self.data["ev_scheduler"]
+            # Fas 5a's single soc_cap_percent becomes the new mid-tier
+            # ceiling — Håkan's existing value (60.0, a real deliberate
+            # setting, not a guess) is carried forward verbatim rather than
+            # discarded, unlike nibe.effektvakt_max_power_kw's actual guess
+            # in punkt 36. An install that already has mid_soc_cap_percent
+            # from a prior run of this same migration keeps that value and
+            # is left alone (idempotent — pop(..., None) below is a no-op
+            # the second time).
+            old_soc_cap = ev_section.pop("soc_cap_percent", None)
+            if old_soc_cap is not None:
+                if "mid_soc_cap_percent" not in ev_section:
+                    ev_section["mid_soc_cap_percent"] = old_soc_cap
+                    logger.info(
+                        "Schema migration: ev_scheduler.soc_cap_percent "
+                        "(%.1f%%) -> mid_soc_cap_percent",
+                        old_soc_cap,
+                    )
+                changed = True
+            ev_defaults = {
+                "floor_soc_cap_percent": 40.0,
+                "mid_soc_cap_percent": 75.0,
+                "very_cheap_price_percentile": 0.15,
+                "min_solar_surplus_kw": 0.0,
+            }
+            for key, default_value in ev_defaults.items():
+                if key not in ev_section:
+                    ev_section[key] = default_value
+                    changed = True
 
         # --- nibe section (added Fas 4a, 2026-09-20; price_spike_* added Fas 4c, 2026-09-25; degree_minutes_floor added Fas 4d, 2026-09-26; price_reduction_*/upgrade_cooldown_s/max_continuous_economy_s added Fas 4e, 2026-09-26) ---
         if "nibe" not in self.data:

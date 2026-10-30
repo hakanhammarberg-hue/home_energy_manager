@@ -6,22 +6,36 @@ import api from '../lib/api';
 export interface EvSchedulerStatusResponse {
   enabled: boolean;
   evSocPercent: number | null;
-  socCapPercent: number | null;
+  /** Fas 5d (2026-10-30): the old single socCapPercent is gone — see
+   * core/zaptec/scheduler.py's module docstring for the three-tier model
+   * these two fields drive instead. */
+  floorSocCapPercent: number | null;
+  midSocCapPercent: number | null;
   lowPriceThresholdOre: number | null;
   cheapPricePercentile: number | null;
+  veryCheapPricePercentile: number | null;
+  minSolarSurplusKw: number | null;
   overrideRequested: boolean;
   status:
     | 'no_data'
     | 'not_plugged_in'
     | 'blocked_battery_discharging'
-    | 'blocked_above_cap'
-    | 'allowed_below_cap'
+    | 'already_full'
     | 'allowed_override'
-    | 'allowed_solar_surplus'
-    | 'allowed_low_price'
+    | 'allowed_floor_unconditional'
+    | 'allowed_mid_cheap_price'
+    | 'allowed_mid_solar_surplus'
+    | 'blocked_mid_tier_waiting'
+    | 'allowed_top_cheap_price'
+    | 'allowed_top_solar_surplus'
+    | 'blocked_top_tier_waiting'
     | null;
   chargingAllowed: boolean | null;
   reason: string | null;
+  /** The live solar surplus (kW) that justified this tick's decision — only
+   * set on the two "..._solar_surplus" statuses above, same as
+   * core/zaptec/scheduler.py's SchedulerDecision.solar_surplus_kw. */
+  solarSurplusKw: number | null;
   /** The car's own ground truth, independent of enabled/status/
    * chargingAllowed above (whether the car is ACTUALLY drawing power right
    * now, vs. whether this app is gating it) — see ev_scheduler_api.py. */
@@ -48,13 +62,17 @@ export function useEvSchedulerStatus() {
   const [data, setData] = useState<EvSchedulerStatusResponse>({
     enabled: false,
     evSocPercent: null,
-    socCapPercent: null,
+    floorSocCapPercent: null,
+    midSocCapPercent: null,
     lowPriceThresholdOre: null,
     cheapPricePercentile: null,
+    veryCheapPricePercentile: null,
+    minSolarSurplusKw: null,
     overrideRequested: false,
     status: null,
     chargingAllowed: null,
     reason: null,
+    solarSurplusKw: null,
     chargingActive: null,
     estimatedChargeDurationMin: null,
     chargingPowerKw: null,

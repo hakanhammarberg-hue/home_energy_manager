@@ -124,6 +124,37 @@ RESTORE_STEP_A = 1  # restore more cautiously than we throttle
 DEFAULT_TARGET_KW = 12.0
 
 
+def solar_surplus_current_a(
+    solar_surplus_kw: float,
+    *,
+    floor_current: float = ZAPTEC_FLOOR_CURRENT,
+    max_current: float = ZAPTEC_NORMAL_MAX_CURRENT,
+    voltage: float = ZAPTEC_VOLTAGE,
+    phases: int = ZAPTEC_PHASES,
+) -> float:
+    """Convert a live solar surplus (kW) into a Zaptec current ceiling (A).
+
+    Added Fas 5d (2026-10-30), alongside core.zaptec.scheduler's three-tier
+    SOC model. When that module's gate opens specifically BECAUSE of solar
+    surplus (tier 2/3's "..._solar_surplus" statuses), charging should draw
+    roughly what the sun is actually giving rather than jumping straight to
+    the configured max current as if a cheap-price tick had opened the gate
+    instead — see backend/app.py's _poll_peak_governor for the caller.
+
+    Rounded DOWN (int()) so the charger never draws more than the surplus
+    implies, then clamped to [floor_current, max_current]. Clamping to the
+    floor means a very small surplus still asks for floor_current (6A) —
+    the charger's own minimum, and already what peak_governor's own
+    _decide_over_budget treats as "pause instead of crawling below this" —
+    rather than a fractional, physically-meaningless value under it. This
+    is a ceiling for peak_governor to restore/throttle toward, not a
+    guarantee that exactly this many amps will flow; peak_governor's own
+    household-overshoot logic still applies on top of it.
+    """
+    amps = (solar_surplus_kw * 1000.0) / (voltage * phases)
+    return max(floor_current, min(max_current, float(int(amps))))
+
+
 @dataclass(frozen=True)
 class GovernorDecision:
     """What the governor wants to happen this cycle.

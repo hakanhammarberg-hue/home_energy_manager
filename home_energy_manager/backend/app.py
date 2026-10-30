@@ -794,14 +794,24 @@ class BESSController:
             solar_surplus_kw=solar_surplus_kw,
             spot_price_ore_per_kwh=spot_price_ore,
             today_prices_ore_per_kwh=today_prices_ore,
-            soc_cap_percent=ev_settings.get(
-                "soc_cap_percent", ev_scheduler.DEFAULT_SOC_CAP_PERCENT
+            floor_soc_cap_percent=ev_settings.get(
+                "floor_soc_cap_percent", ev_scheduler.DEFAULT_FLOOR_SOC_CAP_PERCENT
+            ),
+            mid_soc_cap_percent=ev_settings.get(
+                "mid_soc_cap_percent", ev_scheduler.DEFAULT_MID_SOC_CAP_PERCENT
             ),
             low_price_threshold_ore=ev_settings.get(
                 "low_price_threshold_ore", ev_scheduler.DEFAULT_LOW_PRICE_THRESHOLD_ORE
             ),
             cheap_price_percentile=ev_settings.get(
                 "cheap_price_percentile", ev_scheduler.DEFAULT_CHEAP_PRICE_PERCENTILE
+            ),
+            very_cheap_price_percentile=ev_settings.get(
+                "very_cheap_price_percentile",
+                ev_scheduler.DEFAULT_VERY_CHEAP_PRICE_PERCENTILE,
+            ),
+            min_solar_surplus_kw=ev_settings.get(
+                "min_solar_surplus_kw", ev_scheduler.DEFAULT_MIN_SOLAR_SURPLUS_KW
             ),
         )
         self._ev_scheduler_last_plug_connected = plug_connected
@@ -1020,6 +1030,27 @@ class BESSController:
         ev_max_current_a = governor_settings.get(
             "ev_max_current_a", peak_governor.ZAPTEC_NORMAL_MAX_CURRENT
         )
+
+        # Fas 5d (2026-10-30): when THIS SAME TICK's ev_scheduler.decide()
+        # opened the gate specifically because of solar surplus (tier 2/3's
+        # "..._solar_surplus" statuses — see core/zaptec/scheduler.py's
+        # SchedulerDecision.solar_surplus_kw docstring), cap the ceiling
+        # peak_governor restores/throttles toward to roughly what the sun
+        # is actually giving, instead of letting a price-tier allowance's
+        # full configured max current apply to a solar-tier allowance too.
+        # Deliberately NOT applied when ev_scheduler is disabled, or when
+        # this tick's decision was a price/floor/override allowance
+        # (solar_surplus_kw is None in all of those) — only the specific
+        # solar-driven ticks get this narrower ceiling.
+        effective_max_current_a = ev_max_current_a
+        last_ev_decision = self.ev_scheduler_last_decision
+        if last_ev_decision is not None and last_ev_decision.solar_surplus_kw is not None:
+            solar_current_a = peak_governor.solar_surplus_current_a(
+                last_ev_decision.solar_surplus_kw,
+                max_current=ev_max_current_a,
+            )
+            effective_max_current_a = min(ev_max_current_a, solar_current_a)
+
         current_kw = self.perific_reader.get_power_total_kw()
         ev_current_a = self.zaptec_controller.get_available_current_a()
         charging_switch_on = self.zaptec_controller.get_charging_switch_on()
@@ -1039,7 +1070,7 @@ class BESSController:
             target_kw=target_kw,
             ev_current_a=ev_current_a,
             charging_switch_on=charging_switch_on,
-            normal_max_current=ev_max_current_a,
+            normal_max_current=effective_max_current_a,
         )
 
         if decision.ev_current_target_a is not None:
