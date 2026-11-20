@@ -9,13 +9,15 @@ import SetupWizardPage from './pages/SetupWizardPage';
 import SettingsPage from './pages/SettingsPage';
 import HardwareInfoPage from './pages/HardwareInfoPage';
 import { useSettings } from './hooks/useSettings';
-import { Home, TrendingUp, Brain, Zap, Sun, Moon, Settings, Thermometer, Info } from 'lucide-react';
+import { useUITheme } from './hooks/useUITheme';
+import { Home, TrendingUp, Brain, Zap, Sun, Moon, Settings, Thermometer, Info, LayoutDashboard } from 'lucide-react';
 import api from './lib/api';
 import { ReportProblemProvider } from './components/ReportProblemContext';
 import ReportProblemButton from './components/ReportProblemButton';
 import AIChatPanel from './components/AIChatPanel';
 import DemoModeBanner from './components/DemoModeBanner';
 import PreflightCheckDialog from './components/PreflightCheckDialog';
+import ProAppShell from './components/pro/ProAppShell';
 // Håkan's own photo of his house (2026-10-03, "jag vill ha en bild på mitt
 // hus någonstans långt upp") — a personal photo of his own property, placed
 // in the sticky header so it's visible on every page. Imported (not a
@@ -222,6 +224,10 @@ function App() {
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [showPreflightDialog, setShowPreflightDialog] = useState(false);
 
+  // "Klassiskt" vs "Pro" UI-tema (2026-11-20) — se useUITheme.ts's egen
+  // docstring. Helt oberoende av darkMode ovan.
+  const { isPro, setTheme } = useUITheme();
+
   const refreshDemoMode = () => {
     api.get('/api/settings')
       .then(({ data }) => {
@@ -283,10 +289,67 @@ function App() {
       );
     }
 
+    // Page content shared by BOTH shells (classic header+topnav, or the
+    // Pro sidebar — see ProAppShell.tsx) — only the chrome around this
+    // differs between themes, every route/page itself is unchanged.
+    const routedContent = (
+      <>
+        {settingsError && (
+          <div className="bg-red-50 dark:bg-red-900/10 p-6 rounded-lg shadow mb-6">
+            <h2 className="text-lg font-semibold text-red-700 dark:text-red-400">Error loading settings</h2>
+            <p className="mt-2 dark:text-red-300">{settingsError}</p>
+            <button
+              className="mt-4 px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
+              onClick={() => window.location.reload()}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        <ErrorBoundary>
+          <SetupGuard>
+            <Routes>
+              <Route path="/setup" element={<SetupWizardPage />} />
+              <Route path="/" element={
+                <DashboardPage
+                  onLoadingChange={(_: boolean) => {}}
+                  settings={mergedSettings}
+                />
+              } />
+              <Route path="/dashboard" element={<Navigate to="/" replace />} />
+              <Route path="/insights" element={<InsightsPage />} />
+              <Route path="/savings" element={<SavingsAnalysisPage />} />
+              <Route path="/inverter" element={<InverterPage />} />
+              <Route path="/nibe" element={<NibeDriftPage />} />
+              <Route path="/hardware" element={<HardwareInfoPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/system-health" element={<Navigate to="/settings?tab=system" replace />} />
+              {/* Catch-all route: redirect any unmatched paths to dashboard */}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </SetupGuard>
+        </ErrorBoundary>
+      </>
+    );
+
     // Main app render
     return (
       <Router>
         <ReportProblemProvider>
+        {isPro ? (
+          <ProAppShell
+            darkMode={darkMode}
+            onToggleDarkMode={toggleDarkMode}
+            onResetDarkModeToSystem={resetToSystemPreference}
+            onSwitchToClassic={() => setTheme('classic')}
+          >
+            {isDemoMode && (
+              <DemoModeBanner onGoLive={() => setShowPreflightDialog(true)} />
+            )}
+            {routedContent}
+          </ProAppShell>
+        ) : (
         <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
           <header className="bg-white dark:bg-gray-800 shadow sticky top-0 z-10">
             <div className="max-w-7xl mx-auto py-2 px-4 sm:px-6 lg:px-8">
@@ -319,6 +382,20 @@ function App() {
                   {/* Report a Problem */}
                   <ReportProblemButton />
 
+                  {/* Pro-theme switch (2026-11-20) — opt-in, see
+                      useUITheme.ts. Deliberately a plain icon button next
+                      to the dark-mode toggle rather than inside Settings:
+                      Håkan asked to be able to "växla" between the two,
+                      which reads as a quick top-level action, not a
+                      configuration page. */}
+                  <button
+                    onClick={() => setTheme('pro')}
+                    className="p-2 rounded-lg bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                    title="Prova det nya gränssnittet (Pro-tema)"
+                  >
+                    <LayoutDashboard className="h-5 w-5 text-gray-600 dark:text-gray-300" />
+                  </button>
+
                   {/* Dark Mode Toggle Button */}
                   <button
                     onClick={toggleDarkMode}
@@ -342,44 +419,10 @@ function App() {
           )}
 
           <main className="flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-            {settingsError && (
-              <div className="bg-red-50 dark:bg-red-900/10 p-6 rounded-lg shadow mb-6">
-                <h2 className="text-lg font-semibold text-red-700 dark:text-red-400">Error loading settings</h2>
-                <p className="mt-2 dark:text-red-300">{settingsError}</p>
-                <button 
-                  className="mt-4 px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
-                  onClick={() => window.location.reload()}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-            
-            <ErrorBoundary>
-              <SetupGuard>
-                <Routes>
-                  <Route path="/setup" element={<SetupWizardPage />} />
-                  <Route path="/" element={
-                    <DashboardPage 
-                      onLoadingChange={(_: boolean) => {}}
-                      settings={mergedSettings}
-                    />
-                  } />
-                  <Route path="/dashboard" element={<Navigate to="/" replace />} />
-                  <Route path="/insights" element={<InsightsPage />} />
-                  <Route path="/savings" element={<SavingsAnalysisPage />} />
-                  <Route path="/inverter" element={<InverterPage />} />
-                  <Route path="/nibe" element={<NibeDriftPage />} />
-                  <Route path="/hardware" element={<HardwareInfoPage />} />
-                  <Route path="/settings" element={<SettingsPage />} />
-                  <Route path="/system-health" element={<Navigate to="/settings?tab=system" replace />} />
-                  {/* Catch-all route: redirect any unmatched paths to dashboard */}
-                  <Route path="*" element={<Navigate to="/" replace />} />
-                </Routes>
-              </SetupGuard>
-            </ErrorBoundary>
+            {routedContent}
           </main>
         </div>
+        )}
         <AIChatPanel />
         <PreflightCheckDialog
           open={showPreflightDialog}

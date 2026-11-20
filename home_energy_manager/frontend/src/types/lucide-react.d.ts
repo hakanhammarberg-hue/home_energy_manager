@@ -46,4 +46,8 @@ declare module 'lucide-react' {
   export const Droplet: FC<IconProps>;
   export const Gauge: FC<IconProps>;
   export const BatteryCharging: FC<IconProps>;
+  // Pro theme (2026-11-20): App.tsx's "prova Pro-läget" button and
+  // ProAppShell.tsx's "byt till klassiskt" button.
+  export const LayoutDashboard: FC<IconProps>;
+  export const LayoutGrid: FC<IconProps>;
 }

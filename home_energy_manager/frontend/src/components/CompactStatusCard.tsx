@@ -1,4 +1,5 @@
 import React from 'react';
+import { useUITheme } from '../hooks/useUITheme';
 
 // Dashboard-compaction phase (2026-09-28): a small status tile, sitting
 // alongside StatusCard (SystemStatusCard.tsx) rather than replacing it —
@@ -46,6 +47,18 @@ const ICON_COLOR_CLASSES: Record<CompactStatusColor, string> = {
   red: 'text-red-600 dark:text-red-400',
   yellow: 'text-yellow-600 dark:text-yellow-400',
   purple: 'text-purple-600 dark:text-purple-400',
+};
+
+// Pro theme (2026-11-20) — same accent-left-edge tile language as
+// StatusCard's pro branch (SystemStatusCard.tsx), mapped onto this card's
+// own five color names. See that file's own comment for why "purple"
+// reads as the palette's violet slot.
+const PRO_ACCENT_VAR: Record<CompactStatusColor, string> = {
+  blue: 'var(--pro-blue)',
+  green: 'var(--pro-green)',
+  yellow: 'var(--pro-yellow)',
+  red: 'var(--pro-red)',
+  purple: 'var(--pro-violet)',
 };
 
 export interface CompactStatusMetric {
@@ -100,6 +113,52 @@ export default function CompactStatusCard({
   annotation,
   metrics,
 }: CompactStatusCardProps) {
+  // Pro theme (2026-11-20): designförslag B's four-up status row used a
+  // denser tile — accent-colored left edge, icon in a small square badge
+  // on the left instead of a full-height photo panel on the right,
+  // tabular numerals. Same props/data as the classic branch below, so
+  // CompactStatusRow.tsx (the data-wiring) needed zero changes.
+  const { isPro } = useUITheme();
+
+  if (isPro) {
+    return (
+      <div
+        className="pro-compact-tile"
+        style={{ '--pro-accent': PRO_ACCENT_VAR[color] } as React.CSSProperties}
+      >
+        {(image || Icon) && (
+          image ? (
+            <img src={image.src} alt={image.alt} />
+          ) : Icon ? (
+            <span className="pro-compact-icon">
+              <Icon className="h-4 w-4" />
+            </span>
+          ) : null
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="pro-tile-label" style={{ marginBottom: 2 }}>{title}</div>
+          <div className="pro-tile-value">
+            {keyValue}
+            {keyUnit && <small>{keyUnit}</small>}
+          </div>
+          {annotation ? (
+            <p className="pro-annotation">{annotation}</p>
+          ) : (
+            <>
+              {statusLine && <p className="pro-tile-statusline">{statusLine}</p>}
+              {metrics?.map((m) => (
+                <p key={m.label} className="pro-metrics-row" style={{ marginTop: 2, paddingTop: 2, borderTop: 'none' }}>
+                  <span className="truncate">{m.label}</span>
+                  <b>{m.value}</b>
+                </p>
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   // Redesigned 2026-10-04 per Håkan's direct feedback on the v0.1.20
   // screenshot ("Ikonerna är löjligt små... bör sättas till höger om
   // informationen och bilderna bör kunna vara nästan lika höga som

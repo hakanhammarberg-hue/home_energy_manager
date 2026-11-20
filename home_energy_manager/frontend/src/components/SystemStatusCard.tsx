@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import api from '../lib/api';
 import { useDashboardData } from '../hooks/useDashboardData';
+import { useUITheme } from '../hooks/useUITheme';
 import { FormattedValue, ControlModel } from '../types';
 import { DashboardResponse } from '../api/scheduleApi';
 import { getIntent, isCurtailed } from '../utils/intent';
@@ -17,6 +18,19 @@ import {
 import solarPanelsImage from '../assets/devices/solar-panels.jpg';
 import batteryImage from '../assets/devices/battery.jpg';
 import inverterImage from '../assets/devices/inverter.jpg';
+
+// Pro theme (2026-11-20): StatusCard's accent color prop uses the same
+// five names (blue/green/yellow/red/purple) the classic Tailwind classes
+// below use, mapped onto the pro-theme.css CSS custom properties instead
+// — "purple" maps to the palette's violet slot, same hue family, just the
+// pro palette's own naming (see frontend/src/theme/pro-theme.css).
+const PRO_ACCENT_VAR: Record<StatusCardProps['color'], string> = {
+  blue: 'var(--pro-blue)',
+  green: 'var(--pro-green)',
+  yellow: 'var(--pro-yellow)',
+  red: 'var(--pro-red)',
+  purple: 'var(--pro-violet)',
+};
 
 
 
@@ -102,6 +116,83 @@ export const StatusCard: React.FC<StatusCardProps> = ({
     yellow: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400',
     blue: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300'
   };
+
+  // Pro theme (2026-11-20): this one shared StatusCard backs eight
+  // different cards across the app (SystemStatusCard itself,
+  // BatterySocRangeCard, BatteryOverrideCard, EvSchedulerStatusCard,
+  // GovernorStatusCard, InverterWriteAccessCard, PerificPowerCard,
+  // SavingsAggregateView) — restyling it here is what gives the Pro
+  // theme its reach across the dashboard and the Savings page without
+  // touching each of those eight files individually. Same props, same
+  // data, only the markup/classes differ; see pro-theme.css's `.pro-*`
+  // classes for the visual language (accent-left-edge panel, uppercase
+  // micro-labels, tabular numerals — designförslag B).
+  const { isPro } = useUITheme();
+
+  if (isPro) {
+    return (
+      <div
+        className={`pro-panel pro-tile-accent ${className}`}
+        style={{ '--pro-accent': PRO_ACCENT_VAR[color] } as React.CSSProperties}
+      >
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span style={{ color: PRO_ACCENT_VAR[color] }}>
+              <Icon className="h-4 w-4 shrink-0" />
+            </span>
+            <h3 className="pro-sectitle truncate" style={{ marginBottom: 0 }}>{title}</h3>
+          </div>
+          {headerRight}
+        </div>
+
+        <div className="pro-tile-label">{keyMetric}</div>
+        <div className="pro-tile-value" style={{ fontSize: '22px' }}>
+          {keyValue}
+          {keyUnit && <small>{keyUnit}</small>}
+        </div>
+        {keyAnnotation && keyAnnotation.length > 0 && (
+          <div className="pro-tile-statusline" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
+            {keyAnnotation.map((line) => (
+              <span key={line}>{line}</span>
+            ))}
+          </div>
+        )}
+
+        {metrics.length > 0 && (
+          <div className="mt-1">
+            {metrics.map((metric, index) => (
+              <div key={index} className="pro-metrics-row">
+                <span className="flex items-center gap-1.5 truncate">
+                  {metric.icon && <metric.icon className="h-3 w-3 shrink-0" />}
+                  {metric.label}
+                  {systemMode === 'demo' && metric.label === "Today's Savings" && (
+                    <span className="opacity-60"> (theoretical)</span>
+                  )}
+                </span>
+                <b className="shrink-0">
+                  {metric.value}
+                  {metric.unit && <span className="opacity-70 ml-1">{metric.unit}</span>}
+                </b>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {images && images.length > 0 && (
+          <div className="flex gap-1 mt-3">
+            {images.map((img) => (
+              <img
+                key={img.src}
+                src={img.src}
+                alt={img.alt}
+                className="h-12 flex-1 min-w-0 object-cover rounded"
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={`border rounded-lg overflow-hidden flex items-stretch ${colorClasses[color]} ${className}`}>

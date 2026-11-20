@@ -1,0 +1,363 @@
+/*
+ * "Pro" UI theme (2026-11-20) — opt-in alternative skin, toggled by
+ * useUITheme.ts via `data-ui-theme="pro"` on <html>. Entirely additive:
+ * when the attribute is absent (classic theme, the default and unchanged
+ * behaviour), none of these rules match anything. See useUITheme.ts's own
+ * docstring for why this is a second, independent axis from the existing
+ * light/dark toggle rather than replacing it.
+ *
+ * Color values are the validated default palette from the dataviz skill
+ * (references/palette.md) — same hexes used in the three HTML mockups
+ * Håkan reviewed, carried over unchanged rather than re-picked, so the
+ * real app matches the approved mockup exactly rather than an
+ * approximation of it.
+ */
+
+html[data-ui-theme='pro'] {
+  --pro-surface: #1a1a19;
+  --pro-plane: #0d0d0d;
+  --pro-text-1: #f0efec;
+  --pro-text-2: #c3c2b7;
+  --pro-muted: #898781;
+  --pro-gridline: #2c2c2a;
+  --pro-border: rgba(255, 255, 255, 0.1);
+
+  --pro-blue: #3987e5;
+  --pro-orange: #d95926;
+  --pro-aqua: #199e70;
+  --pro-yellow: #c98500;
+  --pro-magenta: #d55181;
+  --pro-green: #0ca30c;
+  --pro-violet: #9085e9;
+  --pro-red: #e66767;
+
+  --pro-good: #0ca30c;
+  --pro-warning: #fab219;
+  --pro-serious: #ec835a;
+  --pro-critical: #d03b3b;
+}
+
+/* Light variant of the Pro theme — same structural CSS, light-mode steps
+   from the validated palette, selected via the app's EXISTING dark-mode
+   class rather than a second toggle (see useUITheme.ts docstring). */
+html[data-ui-theme='pro']:not(.dark) {
+  --pro-surface: #fcfcfb;
+  --pro-plane: #f9f9f7;
+  --pro-text-1: #0b0b0b;
+  --pro-text-2: #52514e;
+  --pro-muted: #898781;
+  --pro-gridline: #e1e0d9;
+  --pro-border: rgba(11, 11, 11, 0.08);
+
+  --pro-blue: #2a78d6;
+  --pro-orange: #eb6834;
+  --pro-aqua: #1baf7a;
+  --pro-yellow: #eda100;
+  --pro-magenta: #e87ba4;
+  --pro-green: #008300;
+  --pro-violet: #6250d6;
+  --pro-red: #e34948;
+
+  --pro-good: #0ca30c;
+  --pro-warning: #fab219;
+  --pro-serious: #ec835a;
+  --pro-critical: #d03b3b;
+}
+
+html[data-ui-theme='pro'] body {
+  background: var(--pro-plane);
+  color: var(--pro-text-1);
+}
+
+/* ---------- Shell / sidebar navigation (replaces the classic top header
+   + horizontal nav — see ProAppShell.tsx) ---------- */
+
+html[data-ui-theme='pro'] .pro-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+html[data-ui-theme='pro'] .pro-sidebar {
+  width: 216px;
+  flex-shrink: 0;
+  background: var(--pro-surface);
+  border-right: 1px solid var(--pro-border);
+  padding: 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+html[data-ui-theme='pro'] .pro-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 18px;
+}
+html[data-ui-theme='pro'] .pro-brand img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+html[data-ui-theme='pro'] .pro-brand b {
+  font-size: 15px;
+  color: var(--pro-text-1);
+}
+html[data-ui-theme='pro'] .pro-brand .pro-sub {
+  font-size: 10.5px;
+  color: var(--pro-muted);
+  display: block;
+}
+
+html[data-ui-theme='pro'] .pro-navitem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 10px;
+  min-height: 44px;
+  border-radius: 9px;
+  color: var(--pro-text-2);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+html[data-ui-theme='pro'] .pro-navitem.active {
+  background: color-mix(in srgb, var(--pro-blue) 14%, var(--pro-surface));
+  color: var(--pro-blue);
+  border-color: color-mix(in srgb, var(--pro-blue) 30%, transparent);
+}
+html[data-ui-theme='pro'] .pro-navitem:hover:not(.active) {
+  background: var(--pro-plane);
+}
+
+html[data-ui-theme='pro'] .pro-sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+html[data-ui-theme='pro'] .pro-sidebar-footer button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  background: var(--pro-plane);
+  border: 1px solid var(--pro-border);
+  color: var(--pro-text-2);
+  border-radius: 9px;
+  padding: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+html[data-ui-theme='pro'] .pro-main {
+  flex: 1;
+  min-width: 0;
+  padding: 22px 26px 60px;
+  max-width: 1400px;
+}
+
+/* iPad fix (2026-11-20, Håkans feedback efter Playwright-testet mot
+   Apples egna iPad-profiler): en FAST 216px-sidopanel med text tar
+   proportionellt för mycket av en stående iPad-skärm (768–834px bred) —
+   se claude/home-energy-manager-live-status-and-next-steps.md's
+   iPad-avsnitt. Istället för att slå om till en horisontell topprad
+   (kräver omstrukturering av hela layouten och klämmer ihop 7
+   navigeringslänkar) krymper sidopanelen till en smal, centrerad
+   ikonrad under 1024px — samma vertikala navigeringsmönster, bara
+   kompaktare, och varje ikon behåller en pekyta på minst 48px (över
+   Apples rekommenderade 44pt-minimum). Brytpunkten (1024px) ligger
+   ovanför alla testade iPad-bredder i STÅENDE läge (768–834px) men
+   under alla i LIGGANDE läge (1080px+) och under skrivbordsbredder —
+   så iPad i liggande läge, och vanliga skärmar, behåller hela
+   sidopanelen med etiketter, precis som testades och godkändes. */
+@media (max-width: 1023px) {
+  html[data-ui-theme='pro'] .pro-sidebar {
+    width: 72px;
+    padding: 14px 8px;
+    align-items: center;
+  }
+  html[data-ui-theme='pro'] .pro-brand {
+    padding: 4px 0 18px;
+    flex-direction: column;
+  }
+  html[data-ui-theme='pro'] .pro-brand .pro-label {
+    display: none;
+  }
+  html[data-ui-theme='pro'] .pro-navitem {
+    width: 48px;
+    height: 48px;
+    min-height: 48px;
+    padding: 0;
+    justify-content: center;
+  }
+  html[data-ui-theme='pro'] .pro-navitem .pro-label {
+    display: none;
+  }
+  html[data-ui-theme='pro'] .pro-sidebar-footer button .pro-label {
+    display: none;
+  }
+  html[data-ui-theme='pro'] .pro-sidebar-footer button {
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    align-self: center;
+  }
+  html[data-ui-theme='pro'] .pro-main {
+    padding: 18px 16px 48px;
+  }
+}
+
+@media (max-width: 640px) {
+  /* Phone-width fallback: even the icon rail is tight next to real
+     content — drop it to a slim 56px rail rather than hiding navigation
+     entirely (every page must stay reachable without a hidden drawer). */
+  html[data-ui-theme='pro'] .pro-sidebar {
+    width: 56px;
+  }
+}
+
+/* ---------- Panels / tiles (used by StatusCard & CompactStatusCard's
+   pro-mode render branch) ---------- */
+
+html[data-ui-theme='pro'] .pro-panel {
+  background: var(--pro-surface);
+  border: 1px solid var(--pro-border);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+html[data-ui-theme='pro'] .pro-tile-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--pro-muted);
+  margin-bottom: 5px;
+}
+
+html[data-ui-theme='pro'] .pro-tile-value {
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  color: var(--pro-text-1);
+}
+html[data-ui-theme='pro'] .pro-tile-value small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pro-text-2);
+  margin-left: 3px;
+}
+
+html[data-ui-theme='pro'] .pro-tile-statusline {
+  font-size: 11px;
+  color: var(--pro-text-2);
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+html[data-ui-theme='pro'] .pro-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+html[data-ui-theme='pro'] .pro-tile-accent {
+  border-left: 3px solid var(--pro-accent, var(--pro-blue));
+}
+
+html[data-ui-theme='pro'] .pro-meter-track {
+  height: 8px;
+  border-radius: 5px;
+  background: var(--pro-gridline);
+  overflow: hidden;
+  margin-top: 8px;
+}
+html[data-ui-theme='pro'] .pro-meter-fill {
+  height: 100%;
+  border-radius: 5px;
+  background: var(--pro-blue);
+}
+
+html[data-ui-theme='pro'] .pro-statuschip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--pro-surface);
+  border: 1px solid var(--pro-border);
+  color: var(--pro-text-2);
+}
+
+html[data-ui-theme='pro'] .pro-sectitle {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--pro-muted);
+  margin-bottom: 10px;
+}
+
+/* Compact tile (CompactStatusCard's pro branch) — same accent-left-edge
+   language as pro-panel/pro-tile, sized for the dashboard's 4-up row. */
+html[data-ui-theme='pro'] .pro-compact-tile {
+  background: var(--pro-surface);
+  border: 1px solid var(--pro-border);
+  border-left: 3px solid var(--pro-accent, var(--pro-blue));
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+html[data-ui-theme='pro'] .pro-compact-tile img,
+html[data-ui-theme='pro'] .pro-compact-tile .pro-compact-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pro-plane);
+  color: var(--pro-accent, var(--pro-blue));
+}
+
+html[data-ui-theme='pro'] .pro-metrics-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--pro-text-2);
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--pro-gridline);
+  font-variant-numeric: tabular-nums;
+}
+html[data-ui-theme='pro'] .pro-metrics-row b {
+  color: var(--pro-text-1);
+  font-weight: 700;
+}
+
+html[data-ui-theme='pro'] .pro-annotation {
+  font-size: 11px;
+  color: var(--pro-critical);
+  margin-top: 4px;
+}

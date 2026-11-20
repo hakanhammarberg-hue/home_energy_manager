@@ -1,3 +1,11 @@
+/* "Pro" UI theme (2026-11-20) — opt-in alternative skin, toggled via
+   useUITheme.ts. See frontend/src/theme/pro-theme.css's own docstring.
+   Kept ahead of the @tailwind directives: PostCSS requires @import to
+   precede all other statements in a stylesheet (bare @tailwind lines
+   aside — they expand to real rules at build time, but the @import
+   itself must still come first or some PostCSS setups warn/fail). */
+@import './theme/pro-theme.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
