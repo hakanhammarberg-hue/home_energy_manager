@@ -488,6 +488,98 @@ NINTH LEVER — DHW PRICE CONTROL, NEVER LUXURY (2026-10-13)
     (disabled_reset_from_economy) rather than decide_dhw_luxury()'s two,
     because Luxury is never a value this lever can have written in the
     first place.
+
+TENTH LEVER — DHW TEMPERATURE BOOST TOWARD ~55°C, ON TOP OF PRICE CONTROL
+    (2026-11-21)
+    Håkan, the same evening decide_dhw_price_control() was confirmed live
+    and actually switching the register (see punkt 48 of the project log):
+    "Rent krasst borde man kanske ta upp temperaturen vid billig el till
+    max för kompressordrift, vilket borde vara 55 grader. Att automationen
+    även bör höja temperaturen vid 'gratis' överskott från solceller är
+    väl rimligt?" — followed by an explicit guard on scope: "Jag vill inte
+    att pumpen konstant ska sikta på 55 grader, bara vid rätt ekonomiska
+    förutsättningar."
+
+    Normal's own band (48-52°C) is what decide_dhw_price_control() already
+    reaches for on a cheap-price cycle. Pushing further, toward the ~55°C
+    Håkan asked for, needs a band this module has no access to by raising
+    Normal's own setpoint (number.start_temperature_hw_normal_47044/
+    number.stop_temperature_hw_normal_47048 read back 404/unavailable on
+    Håkan's F750, confirmed live — see the project log's register survey
+    the same evening) — so this lever reuses LUXURY's comfort mode
+    instead, but with its own two temperature registers
+    (number.start_temperature_hw_luxury_47043/
+    number.stop_temperature_hw_luxury_47047, confirmed live and writable,
+    stock 58/64°C) TEMPORARILY lowered to boost_start_temp_c/
+    boost_stop_temp_c (50/55°C by default) only while boosting, and
+    restored to stock the moment the boost condition lapses for any
+    reason. core.nibe.controller's own docstring had classified any write
+    to a comfort-mode temperature setpoint as BLOCKED, deliberately,
+    "needs a deliberate, separate design decision, not an incremental
+    extension" — this lever, built on Håkan's explicit request, is that
+    decision, and it is its own write tier (DHW_BOOST_BAND), not a loosening
+    of EVERYDAY/GUARDED.
+
+    WHY NOT JUST HAND THIS TO decide_dhw_luxury(): that lever's Luxury
+    reward state is the pump's STOCK 58-64°C band, and Håkan had already
+    asked (same day, punkt 48 of the project log) for price_control to own
+    DHW instead of luxury specifically to stay away from the electric
+    immersion heater — the elpatron-temperature omvärldsbevakning run the
+    same evening found ~17.8h of real elpatron draw over 14 days even
+    while the register sat on Normal's 48-52°C the whole time, i.e. the
+    stock Luxury band (58-64°C) would almost certainly need the element
+    too under the same cold-weather compressor load, not less. This lever
+    does not re-enable decide_dhw_luxury() or its stock band; it reuses
+    only the LUXURY comfort-mode *string*, with its own, independently
+    chosen, lower target band, and its own live safety cutoff below.
+
+    THE LIVE SAFETY SIGNAL, INSTEAD OF A HARDCODED 55°C: el_add_power_kw
+    (sensor.int_el_add_power_43084 on Håkan's F750) is the pump's own
+    real-time report of electric-immersion-heater draw. None (unknown) or
+    >= max_el_add_power_kw both block a new boost and cancel/unwind one
+    already in progress — proof the element is already running is proof
+    the compressor alone cannot already hold the CURRENT (lower) target,
+    let alone a higher one, so pushing the band up in that state would
+    only ever ask the element to work harder, exactly what Håkan's
+    original DHW price-control request ("aldrig mha elpatron", see NINTH
+    LEVER above) ruled out. Same burden-of-proof convention as every other
+    gate in this module: no proof the element is off is treated the same
+    as proof it's on.
+
+    GATING, most restrictive first — deliberately narrow, matching
+    "bara vid rätt ekonomiska förutsättningar":
+      1. enabled=False: pure no-op (comfort_mode=None) UNLESS the Luxury
+         band is still sitting at this lever's own residue
+         (current_luxury_stop_temp_c below stock_stop_temp_c — nothing
+         else on the pump would ever produce that), in which case the
+         band alone (never comfort_mode, which decide_dhw_price_control()
+         already owns and keeps rewriting every cycle regardless) is
+         reset to stock. Mirrors decide_dhw_luxury()'s own
+         disabled_reset_from_luxury/_economy residue cleanup.
+      2. price_control_status is one of its own forced safety overrides
+         (forced_normal_tank_floor, forced_normal_max_economy_duration):
+         never boosts on top of either, full stop — checked BEFORE the
+         solar/cheap-price condition below, so a solar surplus cannot
+         override a safety floor any more than a cheap price can.
+      3. price_control_status not "normal_cheap_price" AND no solar
+         surplus: never boosts outside price control's own voluntary
+         cheap-price branch or a genuine solar export — this also rules
+         out price control's expensive-price/deadband branches (neither
+         is a safety override, but neither is "rätt ekonomiska
+         förutsättningar" either). Solar surplus is an independent, OR'd
+         trigger (not combined with price via AND), because otherwise-
+         exported solar is itself "rätt ekonomiska förutsättningar" even
+         outside the cheap-price window — just never a safety override.
+      4. el_add_power_kw unknown or >= max_el_add_power_kw: see above.
+      5. governor headroom not proven True (reuses _headroom_available(),
+         identical shape to decide_dhw_luxury()'s own check): a boost that
+         measurably raises compressor runtime must not fight the
+         effektvakt power ceiling either.
+      6. otherwise: boost — comfort_mode="luxury", band lowered to
+         boost_start_temp_c/boost_stop_temp_c.
+    Any gate that blocks a boost also restores the band to stock if (and
+    only if) it's currently found at this lever's own residue — same
+    "don't write Modbus every idle cycle" economy as the disabled branch.
 """
 
 from dataclasses import dataclass
@@ -613,6 +705,31 @@ DEFAULT_DHW_TANK_FLOOR_C = 42.0
 # hours is a deliberately tighter, lever-specific ceiling rather than
 # reusing that constant.
 DEFAULT_DHW_PRICE_CONTROL_MAX_ECONOMY_S = 72000.0
+
+# 2026-11-21 — see module docstring's TENTH LEVER section. Håkan asked for
+# "~55 grader" as the ceiling; 55.0 as the stop (upper) target and 50.0 as
+# the start (lower, re-engage) target give the pump's own hysteresis logic
+# a real 5°C band to work with rather than a single point, matching how
+# Economy/Normal/Luxury are each a band, not a point, on this pump.
+DEFAULT_DHW_BOOST_START_TEMP_C = 50.0
+DEFAULT_DHW_BOOST_STOP_TEMP_C = 55.0
+
+# The pump's own factory Luxury band, confirmed live 2026-11-21
+# (number.start_temperature_hw_luxury_47043/_stop_temperature_hw_luxury_47047).
+# This lever always restores exactly these two values once boosting stops,
+# never anything computed — so a human selecting Luxury on the panel later
+# gets the real factory behaviour back, not a leftover reduced band.
+DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C = 58.0
+DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C = 64.0
+
+# 2026-11-21 — the live safety cutoff Håkan asked to use instead of a
+# hardcoded 55°C target (see module docstring's TENTH LEVER section).
+# sensor.int_el_add_power_43084 read 0.0 whenever idle in the
+# omvärldsbevakning run the same evening; 0.1kW is a small, deliberately
+# non-zero margin above that so normal sensor noise/rounding on a true
+# zero reading doesn't itself block a boost, while any genuine immersion
+# element activity still trips it immediately.
+DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW = 0.1
 
 
 @dataclass(frozen=True)
@@ -1341,3 +1458,204 @@ def _percentile(values: list[float], percentile: float) -> float:
     ordered = sorted(values)
     index = round(percentile * (len(ordered) - 1))
     return ordered[index]
+
+
+@dataclass(frozen=True)
+class DhwBoostDecision:
+    """Whether the TENTH LEVER (module docstring) should push DHW toward
+    ~55°C this cycle, layered on top of decide_dhw_price_control().
+
+    status: "disabled" | "disabled_reset_band" | "blocked_safety_override"
+        | "blocked_el_add_active" | "blocked_no_headroom" |
+        "boost_solar_surplus" | "boost_cheap_price" | "no_condition"
+    comfort_mode: "luxury" while actively boosting, else None — the caller
+        must leave select.hot_water_comfort_mode_47041 to whatever
+        decide_dhw_price_control() already decided this cycle in every
+        None case; this function never owns that register on its own.
+    target_start_temp_c / target_stop_temp_c: when not None, the caller
+        should write these to number.start_temperature_hw_luxury_47043/
+        number.stop_temperature_hw_luxury_47047. Both None means "leave
+        the band exactly as it is" (either already boosted and staying
+        boosted, or already at stock and nothing to restore).
+    """
+
+    status: str
+    comfort_mode: str | None
+    target_start_temp_c: float | None
+    target_stop_temp_c: float | None
+    reason: str
+
+
+def _dhw_boost_restore_if_residue(
+    status: str,
+    reason: str,
+    *,
+    current_luxury_stop_temp_c: float | None,
+    stock_start_temp_c: float,
+    stock_stop_temp_c: float,
+) -> DhwBoostDecision:
+    """Shared tail for every non-boosting branch of decide_dhw_boost():
+    restore the Luxury band to stock if (and only if) it's currently
+    found below stock — this lever's only possible residue, nothing else
+    on the pump would ever lower that register — otherwise leave the band
+    alone rather than writing Modbus every idle cycle."""
+    if (
+        current_luxury_stop_temp_c is not None
+        and current_luxury_stop_temp_c < stock_stop_temp_c
+    ):
+        return DhwBoostDecision(
+            status=status,
+            comfort_mode=None,
+            target_start_temp_c=stock_start_temp_c,
+            target_stop_temp_c=stock_stop_temp_c,
+            reason=f"{reason} — restoring Luxury band to stock "
+            f"{stock_start_temp_c:.1f}/{stock_stop_temp_c:.1f}°C "
+            "(found lower, this lever's own residue)",
+        )
+    return DhwBoostDecision(
+        status=status,
+        comfort_mode=None,
+        target_start_temp_c=None,
+        target_stop_temp_c=None,
+        reason=reason,
+    )
+
+
+def decide_dhw_boost(
+    *,
+    enabled: bool,
+    price_control_status: str,
+    solar_surplus_kw: float | None,
+    el_add_power_kw: float | None,
+    governor_enabled: bool,
+    current_kw: float | None,
+    target_kw: float | None,
+    current_luxury_stop_temp_c: float | None,
+    min_solar_surplus_kw: float = DEFAULT_MIN_SOLAR_SURPLUS_KW,
+    headroom_margin_kw: float = DEFAULT_HEADROOM_MARGIN_KW,
+    max_el_add_power_kw: float = DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW,
+    boost_start_temp_c: float = DEFAULT_DHW_BOOST_START_TEMP_C,
+    boost_stop_temp_c: float = DEFAULT_DHW_BOOST_STOP_TEMP_C,
+    stock_start_temp_c: float = DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C,
+    stock_stop_temp_c: float = DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C,
+) -> DhwBoostDecision:
+    """Pure decision for the TENTH LEVER — see module docstring's TENTH
+    LEVER section for the full design, gating order, and why this exists
+    as its own layer on top of decide_dhw_price_control() rather than a
+    change to decide_dhw_luxury()'s stock Luxury band.
+
+    `price_control_status`: this cycle's decide_dhw_price_control().status
+    — the single source of truth this function defers to for "is price
+    cheap right now", rather than recomputing its own percentile against
+    possibly-drifted thresholds. Boosting on price only ever happens when
+    this is exactly "normal_cheap_price" (price control's own voluntary
+    cheap-price branch) — never during its forced safety overrides or its
+    expensive/deadband branches.
+
+    `current_luxury_stop_temp_c`: live read of
+    number.stop_temperature_hw_luxury_47047, or None if unavailable. Used
+    only to detect this lever's own residue when not actively boosting —
+    see _dhw_boost_restore_if_residue().
+    """
+    if not enabled:
+        return _dhw_boost_restore_if_residue(
+            "disabled_reset_band" if (
+                current_luxury_stop_temp_c is not None
+                and current_luxury_stop_temp_c < stock_stop_temp_c
+            ) else "disabled",
+            "DHW temperature boost is off",
+            current_luxury_stop_temp_c=current_luxury_stop_temp_c,
+            stock_start_temp_c=stock_start_temp_c,
+            stock_stop_temp_c=stock_stop_temp_c,
+        )
+
+    if price_control_status in (
+        "forced_normal_tank_floor",
+        "forced_normal_max_economy_duration",
+    ):
+        # A solar surplus must not override price control's own safety
+        # floors either — checked before the solar/cheap-price condition
+        # below so it blocks both triggers, not just the price one.
+        return _dhw_boost_restore_if_residue(
+            "blocked_safety_override",
+            "price control has a safety override active "
+            f"({price_control_status}) — not boosting on top of it",
+            current_luxury_stop_temp_c=current_luxury_stop_temp_c,
+            stock_start_temp_c=stock_start_temp_c,
+            stock_stop_temp_c=stock_stop_temp_c,
+        )
+
+    has_solar_surplus = (
+        solar_surplus_kw is not None and solar_surplus_kw > min_solar_surplus_kw
+    )
+    has_cheap_price = price_control_status == "normal_cheap_price"
+
+    if not has_solar_surplus and not has_cheap_price:
+        return _dhw_boost_restore_if_residue(
+            "no_condition",
+            "no cheap-price or solar-surplus exception proven — not boosting",
+            current_luxury_stop_temp_c=current_luxury_stop_temp_c,
+            stock_start_temp_c=stock_start_temp_c,
+            stock_stop_temp_c=stock_stop_temp_c,
+        )
+
+    if el_add_power_kw is None or el_add_power_kw >= max_el_add_power_kw:
+        reason = (
+            "electric immersion heater draw unknown — not proven off"
+            if el_add_power_kw is None
+            else (
+                f"electric immersion heater drawing {el_add_power_kw:.2f}kW "
+                f"(>= {max_el_add_power_kw:.2f}kW) — compressor alone can't "
+                "already hold the current target, won't ask for a higher one"
+            )
+        )
+        return _dhw_boost_restore_if_residue(
+            "blocked_el_add_active",
+            reason,
+            current_luxury_stop_temp_c=current_luxury_stop_temp_c,
+            stock_start_temp_c=stock_start_temp_c,
+            stock_stop_temp_c=stock_stop_temp_c,
+        )
+
+    headroom = _headroom_available(
+        governor_enabled=governor_enabled,
+        current_kw=current_kw,
+        target_kw=target_kw,
+        margin_kw=headroom_margin_kw,
+    )
+    if headroom is not True:
+        reason = (
+            "peak governor has no headroom right now"
+            if headroom is False
+            else "peak governor is on but household power reading is unavailable"
+        )
+        return _dhw_boost_restore_if_residue(
+            "blocked_no_headroom",
+            reason,
+            current_luxury_stop_temp_c=current_luxury_stop_temp_c,
+            stock_start_temp_c=stock_start_temp_c,
+            stock_stop_temp_c=stock_stop_temp_c,
+        )
+
+    if has_solar_surplus:
+        return DhwBoostDecision(
+            status="boost_solar_surplus",
+            comfort_mode="luxury",
+            target_start_temp_c=boost_start_temp_c,
+            target_stop_temp_c=boost_stop_temp_c,
+            reason=(
+                f"{solar_surplus_kw:.2f}kW solar surplus would otherwise be "
+                f"exported — boosting DHW toward {boost_stop_temp_c:.1f}°C"
+            ),
+        )
+    return DhwBoostDecision(
+        status="boost_cheap_price",
+        comfort_mode="luxury",
+        target_start_temp_c=boost_start_temp_c,
+        target_stop_temp_c=boost_stop_temp_c,
+        reason=(
+            "price control already confirmed cheap price this cycle "
+            f"(normal_cheap_price) — boosting DHW toward "
+            f"{boost_stop_temp_c:.1f}°C"
+        ),
+    )

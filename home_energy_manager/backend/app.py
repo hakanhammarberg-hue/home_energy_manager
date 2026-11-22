@@ -170,6 +170,26 @@ NIBE_INDOOR_TEMP_ENTITY = "climate.f750_climate_system_s1"
 # state — see _read_raw_entity_attribute() below.
 NIBE_DHW_TANK_TEMP_ENTITY = "water_heater.f750_hot_water"
 
+# 2026-11-21 — the TENTH LEVER's live safety signal (see core/nibe/
+# decision.py's TENTH LEVER section): the pump's own real-time report of
+# electric immersion-heater ("elpatron") draw, found via the same evening's
+# omvärldsbevakning into what temperature actually trips the element.
+# Confirmed live: ~17.8h of nonzero (0.5-3.0kW) activity over the prior 14
+# days even while the register sat on Normal (48-52°C) the whole time.
+NIBE_EL_ADD_POWER_ENTITY = "sensor.int_el_add_power_43084"
+
+# 2026-11-21 — the TENTH LEVER's own DHW_BOOST_BAND write tier (see
+# core/nibe/controller.py's module docstring): the Luxury comfort mode's
+# two temperature-band registers, confirmed live and writable (stock
+# 58/64°C) — unlike NIBE_DHW_COMFORT_MODE_ENTITY above, a temperature
+# SETPOINT, previously classified BLOCKED in that module on purpose
+# ("needs a deliberate, separate design decision"). This lever, built on
+# Håkan's explicit request the same evening decide_dhw_price_control() was
+# confirmed live, is that decision — see NibeController.
+# set_dhw_luxury_temp_band().
+NIBE_DHW_LUXURY_START_TEMP_ENTITY = "number.start_temperature_hw_luxury_47043"
+NIBE_DHW_LUXURY_STOP_TEMP_ENTITY = "number.stop_temperature_hw_luxury_47047"
+
 # Dashboard diagnostics addition (2026-09-03), same stopgap as the constants
 # above: read from a live 3-day check-in (see that day's conversation) that
 # the inverter's remote-control permission (select.*_vpp_remote_control)
@@ -391,6 +411,11 @@ class BESSController:
             | nibe_decision.DhwPriceControlDecision
             | None
         ) = None
+        # TENTH LEVER (2026-11-21) — same shape as nibe_dhw_last_decision
+        # above, for the DHW boost-toward-~55°C lever's own dashboard
+        # status. None until the first poll tick, and stays None forever
+        # if nibe.enabled itself is False — see _poll_nibe.
+        self.nibe_dhw_boost_last_decision: nibe_decision.DhwBoostDecision | None = None
 
         # Fas 4e (2026-09-26): state tracking for the anti-flap/hysteresis
         # lever (nibe_decision's SIXTH section) and the DHW legionella guard
@@ -633,6 +658,8 @@ class BESSController:
             dhw_comfort_mode_entity=NIBE_DHW_COMFORT_MODE_ENTITY,
             effektvakt_max_power_entity=NIBE_EFFEKTVAKT_MAX_POWER_ENTITY,
             effektvakt_fuse_entity=NIBE_EFFEKTVAKT_FUSE_ENTITY,
+            dhw_luxury_start_temp_entity=NIBE_DHW_LUXURY_START_TEMP_ENTITY,
+            dhw_luxury_stop_temp_entity=NIBE_DHW_LUXURY_STOP_TEMP_ENTITY,
         )
 
     def set_demo_mode(self, enabled: bool) -> None:
@@ -1183,12 +1210,21 @@ class BESSController:
         if not nibe_settings.get("enabled", False):
             self.nibe_heating_last_decision = None
             self.nibe_dhw_last_decision = None
+            self.nibe_dhw_boost_last_decision = None
             # Fas 4e: also clear the anti-flap/legionella-guard state so a
             # later re-enable starts fresh rather than replaying stale
             # timing against a pump state this add-on hasn't touched since.
             self.nibe_heat_offset_last_applied_c = None
             self.nibe_heat_offset_last_changed_monotonic = None
             self.nibe_dhw_last_non_economy_monotonic = None
+            # Same "no hardware fail-safe on this master switch" tradeoff
+            # NibeController's own docstring already documents for
+            # heat_offset/dhw comfort mode — turning nibe.enabled off does
+            # NOT restore the Luxury temperature band if a boost happened
+            # to be active at that moment. Re-enabling nibe.enabled (with
+            # dhw_price_control_enabled + dhw_boost_enabled still on) will
+            # itself clean up any such residue within one cycle, same as
+            # the disabled_reset_band path below.
             return
 
         # Watchdog heartbeat (Fas 4b): always attempted, even on cycles
@@ -1437,6 +1473,79 @@ class BESSController:
         # comfort_mode is None only when dhw_luxury_enabled is False AND the
         # register isn't stuck on Luxury — deliberately don't touch it in
         # that case (see decide_dhw_luxury's own docstring).
+
+        # TENTH LEVER (2026-11-21) — DHW boost toward ~55°C on cheap
+        # price/solar surplus, layered on top of the NINTH LEVER's decision
+        # just above; never modifies it. Only meaningful while
+        # dhw_price_control_enabled is also on (price_control_status is the
+        # single source of truth decide_dhw_boost() defers to) — if it's
+        # off, dhw_decision above came from decide_dhw_luxury() instead and
+        # has no comparable status, so this lever treats itself as disabled
+        # for the cycle regardless of a stale dhw_boost_enabled=True left
+        # over from before dhw_price_control_enabled was last turned off
+        # (backend/api.py only blocks turning boost ON without its
+        # prerequisite, never blocks turning price control back off).
+        # Always called, same "always gathered, let the pure function
+        # decide" shape as every other lever above — decide_dhw_boost()'s
+        # own enabled=False branch already handles the no-op/residue-restore
+        # case.
+        el_add_power_raw = self._read_raw_entity_state(NIBE_EL_ADD_POWER_ENTITY)
+        try:
+            el_add_power_kw = (
+                None if el_add_power_raw is None else float(el_add_power_raw)
+            )
+        except (TypeError, ValueError):
+            el_add_power_kw = None
+
+        dhw_price_control_enabled = nibe_settings.get(
+            "dhw_price_control_enabled", False
+        )
+        boost_decision = nibe_decision.decide_dhw_boost(
+            enabled=(
+                dhw_price_control_enabled
+                and nibe_settings.get("dhw_boost_enabled", False)
+            ),
+            price_control_status=(
+                dhw_decision.status if dhw_price_control_enabled else "disabled"
+            ),
+            solar_surplus_kw=solar_surplus_kw,
+            el_add_power_kw=el_add_power_kw,
+            governor_enabled=governor_enabled,
+            current_kw=current_kw,
+            target_kw=target_kw,
+            current_luxury_stop_temp_c=self.nibe_controller.get_dhw_luxury_stop_temp_c(),
+            min_solar_surplus_kw=min_solar_surplus_kw,
+            max_el_add_power_kw=nibe_settings.get(
+                "dhw_boost_max_el_add_power_kw",
+                nibe_decision.DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW,
+            ),
+            boost_start_temp_c=nibe_settings.get(
+                "dhw_boost_start_temp_c",
+                nibe_decision.DEFAULT_DHW_BOOST_START_TEMP_C,
+            ),
+            boost_stop_temp_c=nibe_settings.get(
+                "dhw_boost_stop_temp_c",
+                nibe_decision.DEFAULT_DHW_BOOST_STOP_TEMP_C,
+            ),
+        )
+        self.nibe_dhw_boost_last_decision = boost_decision
+        if (
+            boost_decision.target_start_temp_c is not None
+            and boost_decision.target_stop_temp_c is not None
+        ):
+            self.nibe_controller.set_dhw_luxury_temp_band(
+                boost_decision.target_start_temp_c,
+                boost_decision.target_stop_temp_c,
+            )
+        if boost_decision.comfort_mode == "luxury":
+            # Overrides the NINTH LEVER's own comfort-mode write above for
+            # this cycle only — decide_dhw_boost() only ever returns
+            # "luxury" when price_control_status was proven
+            # "normal_cheap_price" (never during a forced safety override),
+            # so this never fights the tank-floor/max-economy-duration
+            # guards.
+            self.nibe_controller.set_dhw_comfort_mode(DHW_COMFORT_MODE_LUXURY)
+        logger.info("nibe dhw boost: %s", boost_decision.reason)
 
         if heating_decision.status in ("no_data", "watchdog_reset"):
             logger.warning("nibe heating: %s", heating_decision.reason)

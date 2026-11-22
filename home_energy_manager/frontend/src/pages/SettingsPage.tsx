@@ -160,6 +160,25 @@ const SettingsPage: React.FC = () => {
     savedNibeDhwPriceControlMaxEconomyS,
     setSavedNibeDhwPriceControlMaxEconomyS,
   ] = useState(72000.0);
+  // TENTH LEVER (2026-11-21): nibe.dhw_boost_enabled — "Ok bygg det så".
+  // Layered on top of dhwPriceControlEnabled above, not a replacement for
+  // it: boosts DHW toward ~55°C only when that lever's own cheap-price/
+  // solar-surplus condition is proven, instead of a constant 55°C target
+  // (explicitly NOT what Håkan asked for — "Jag vill inte att pumpen
+  // konstant ska sikta på 55 grader"). Requires dhwPriceControlEnabled to
+  // already be on (backend/api.py refuses to persist it otherwise) — see
+  // core/nibe/decision.py's TENTH LEVER section.
+  const [nibeDhwBoostEnabled, setNibeDhwBoostEnabled] = useState(false);
+  const [savedNibeDhwBoostEnabled, setSavedNibeDhwBoostEnabled] = useState(false);
+  const [nibeDhwBoostStartTempC, setNibeDhwBoostStartTempC] = useState(50.0);
+  const [savedNibeDhwBoostStartTempC, setSavedNibeDhwBoostStartTempC] = useState(50.0);
+  const [nibeDhwBoostStopTempC, setNibeDhwBoostStopTempC] = useState(55.0);
+  const [savedNibeDhwBoostStopTempC, setSavedNibeDhwBoostStopTempC] = useState(55.0);
+  const [nibeDhwBoostMaxElAddPowerKw, setNibeDhwBoostMaxElAddPowerKw] = useState(0.1);
+  const [
+    savedNibeDhwBoostMaxElAddPowerKw,
+    setSavedNibeDhwBoostMaxElAddPowerKw,
+  ] = useState(0.1);
   // Added 2026-10-05, revised 2026-10-06 — effektvakt (power-guard) lever.
   // effektvaktGovernorEnabled is the master on/off switch, still False by
   // default. effektvaktBaselineKw/effektvaktFloorKw replace the old single
@@ -242,6 +261,10 @@ const SettingsPage: React.FC = () => {
       nibeDhwPriceControlExpensivePercentile !== savedNibeDhwPriceControlExpensivePercentile ||
       nibeDhwTankFloorC !== savedNibeDhwTankFloorC ||
       nibeDhwPriceControlMaxEconomyS !== savedNibeDhwPriceControlMaxEconomyS ||
+      nibeDhwBoostEnabled !== savedNibeDhwBoostEnabled ||
+      nibeDhwBoostStartTempC !== savedNibeDhwBoostStartTempC ||
+      nibeDhwBoostStopTempC !== savedNibeDhwBoostStopTempC ||
+      nibeDhwBoostMaxElAddPowerKw !== savedNibeDhwBoostMaxElAddPowerKw ||
       effektvaktGovernorEnabled !== savedEffektvaktGovernorEnabled ||
       effektvaktBaselineKw !== savedEffektvaktBaselineKw ||
       effektvaktFloorKw !== savedEffektvaktFloorKw ||
@@ -433,6 +456,14 @@ const SettingsPage: React.FC = () => {
       setSavedNibeDhwPriceControlMaxEconomyS(
         nibe.dhwPriceControlMaxEconomyS ?? 72000.0,
       );
+      setNibeDhwBoostEnabled(nibe.dhwBoostEnabled ?? false);
+      setSavedNibeDhwBoostEnabled(nibe.dhwBoostEnabled ?? false);
+      setNibeDhwBoostStartTempC(nibe.dhwBoostStartTempC ?? 50.0);
+      setSavedNibeDhwBoostStartTempC(nibe.dhwBoostStartTempC ?? 50.0);
+      setNibeDhwBoostStopTempC(nibe.dhwBoostStopTempC ?? 55.0);
+      setSavedNibeDhwBoostStopTempC(nibe.dhwBoostStopTempC ?? 55.0);
+      setNibeDhwBoostMaxElAddPowerKw(nibe.dhwBoostMaxElAddPowerKw ?? 0.1);
+      setSavedNibeDhwBoostMaxElAddPowerKw(nibe.dhwBoostMaxElAddPowerKw ?? 0.1);
       setEffektvaktGovernorEnabled(nibe.effektvaktGovernorEnabled ?? false);
       setSavedEffektvaktGovernorEnabled(nibe.effektvaktGovernorEnabled ?? false);
       setEffektvaktBaselineKw(nibe.effektvaktBaselineKw ?? 3.0);
@@ -770,6 +801,10 @@ const SettingsPage: React.FC = () => {
           dhwPriceControlExpensivePercentile: nibeDhwPriceControlExpensivePercentile,
           dhwTankFloorC: nibeDhwTankFloorC,
           dhwPriceControlMaxEconomyS: nibeDhwPriceControlMaxEconomyS,
+          dhwBoostEnabled: nibeDhwBoostEnabled,
+          dhwBoostStartTempC: nibeDhwBoostStartTempC,
+          dhwBoostStopTempC: nibeDhwBoostStopTempC,
+          dhwBoostMaxElAddPowerKw: nibeDhwBoostMaxElAddPowerKw,
           effektvaktGovernorEnabled: effektvaktGovernorEnabled,
           effektvaktBaselineKw: effektvaktBaselineKw,
           effektvaktFloorKw: effektvaktFloorKw,
@@ -802,6 +837,10 @@ const SettingsPage: React.FC = () => {
       setSavedNibeDhwPriceControlExpensivePercentile(nibeDhwPriceControlExpensivePercentile);
       setSavedNibeDhwTankFloorC(nibeDhwTankFloorC);
       setSavedNibeDhwPriceControlMaxEconomyS(nibeDhwPriceControlMaxEconomyS);
+      setSavedNibeDhwBoostEnabled(nibeDhwBoostEnabled);
+      setSavedNibeDhwBoostStartTempC(nibeDhwBoostStartTempC);
+      setSavedNibeDhwBoostStopTempC(nibeDhwBoostStopTempC);
+      setSavedNibeDhwBoostMaxElAddPowerKw(nibeDhwBoostMaxElAddPowerKw);
       setSavedEffektvaktGovernorEnabled(effektvaktGovernorEnabled);
       setSavedEffektvaktBaselineKw(effektvaktBaselineKw);
       setSavedEffektvaktFloorKw(effektvaktFloorKw);
@@ -1165,6 +1204,45 @@ const SettingsPage: React.FC = () => {
                   nibeDhwPriceControlMaxEconomyS / 3600,
                   (hours: number) => setNibeDhwPriceControlMaxEconomyS(hours * 3600),
                   { min: 1, max: 48, step: 1, unit: 'h' },
+                )}
+                {toggle(
+                  'Boosta varmvatten mot ~55°C (billig el/solöverskott)',
+                  nibeDhwBoostEnabled,
+                  setNibeDhwBoostEnabled,
+                )}
+                {nibeDhwBoostEnabled && !nibeDhwPriceControlEnabled && (
+                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                    Kräver &quot;Prisstyrning varmvatten&quot; ovan — utan den har denna
+                    ingen effekt (sparas, men görs ingenting förrän du slår på den).
+                  </p>
+                )}
+                {nibeDhwBoostEnabled && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    Lagd ovanpå Prisstyrningen ovan, inte ett konstant mål — höjer
+                    temporärt Lyxlägets egna temperaturband (annars 58/64°C) mot
+                    värdena nedan bara när Prisstyrningen redan bekräftat billig el
+                    just nu, eller solöverskott, och elpatronen (int_el_add_power)
+                    inte redan drar ström. Rör aldrig golvet eller
+                    ekonomi-maxtiden ovan.
+                  </p>
+                )}
+                {numField(
+                  'Boost-band, start',
+                  nibeDhwBoostStartTempC,
+                  setNibeDhwBoostStartTempC,
+                  { min: 0, max: 70, step: 0.5, unit: '°C' },
+                )}
+                {numField(
+                  'Boost-band, stopp (~55°C-målet)',
+                  nibeDhwBoostStopTempC,
+                  setNibeDhwBoostStopTempC,
+                  { min: 0, max: 70, step: 0.5, unit: '°C' },
+                )}
+                {numField(
+                  'Elpatron-gräns (blockerar boost över denna)',
+                  nibeDhwBoostMaxElAddPowerKw,
+                  setNibeDhwBoostMaxElAddPowerKw,
+                  { min: 0.01, max: 5, step: 0.01, unit: 'kW' },
                 )}
                 {toggle(
                   'Effektvakt-styrning (eltillsats)',

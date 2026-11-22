@@ -681,6 +681,96 @@ async def patch_settings(updates: dict):
                         ),
                     )
 
+                # 2026-11-21 — Håkan's "Ok bygg det så" for the TENTH LEVER
+                # (see core/nibe/decision.py's TENTH LEVER section). Bounds
+                # mirror heat_offset_reduction_c-style °C checks above;
+                # max_el_add_power_kw gets its own small-positive-kW check.
+                dhw_boost_start = snake_data.get("dhw_boost_start_temp_c")
+                if dhw_boost_start is not None and (
+                    not isinstance(dhw_boost_start, (int, float))
+                    or isinstance(dhw_boost_start, bool)
+                    or not (0 <= dhw_boost_start <= 70)
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="nibe.dhw_boost_start_temp_c must be between 0 and 70",
+                    )
+                dhw_boost_stop = snake_data.get("dhw_boost_stop_temp_c")
+                if dhw_boost_stop is not None and (
+                    not isinstance(dhw_boost_stop, (int, float))
+                    or isinstance(dhw_boost_stop, bool)
+                    or not (0 <= dhw_boost_stop <= 70)
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="nibe.dhw_boost_stop_temp_c must be between 0 and 70",
+                    )
+                # Checked against the EFFECTIVE values (this request's own
+                # new value if present, else whatever is already saved),
+                # same convention as the mutual-exclusion check above — a
+                # partial PATCH that only touches one of the two fields
+                # still catches a conflict against the other's existing
+                # setting.
+                effective_boost_start = snake_data.get(
+                    "dhw_boost_start_temp_c",
+                    current_nibe.get("dhw_boost_start_temp_c", 50.0),
+                )
+                effective_boost_stop = snake_data.get(
+                    "dhw_boost_stop_temp_c",
+                    current_nibe.get("dhw_boost_stop_temp_c", 55.0),
+                )
+                if (
+                    isinstance(effective_boost_start, (int, float))
+                    and not isinstance(effective_boost_start, bool)
+                    and isinstance(effective_boost_stop, (int, float))
+                    and not isinstance(effective_boost_stop, bool)
+                    and effective_boost_start >= effective_boost_stop
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "nibe.dhw_boost_start_temp_c must be less than "
+                            "nibe.dhw_boost_stop_temp_c"
+                        ),
+                    )
+                dhw_boost_max_el_add = snake_data.get(
+                    "dhw_boost_max_el_add_power_kw"
+                )
+                if dhw_boost_max_el_add is not None and (
+                    not isinstance(dhw_boost_max_el_add, (int, float))
+                    or isinstance(dhw_boost_max_el_add, bool)
+                    or dhw_boost_max_el_add <= 0
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            "nibe.dhw_boost_max_el_add_power_kw must be "
+                            "greater than zero"
+                        ),
+                    )
+
+                # dhw_boost_enabled requires dhw_price_control_enabled (the
+                # TENTH LEVER is layered on top of the NINTH LEVER's own
+                # decision — see backend/app.py's _poll_nibe). Deliberately
+                # narrow: only fires when THIS request explicitly turns
+                # boost ON, never when it only turns dhw_price_control_enabled
+                # off later while dhw_boost_enabled happens to still be
+                # stale-True from before — that unrelated, legitimate change
+                # must not get trapped by this check.
+                if snake_data.get("dhw_boost_enabled") is True:
+                    effective_price_control_for_boost = snake_data.get(
+                        "dhw_price_control_enabled",
+                        current_nibe.get("dhw_price_control_enabled", False),
+                    )
+                    if not effective_price_control_for_boost:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                "nibe.dhw_boost_enabled requires "
+                                "nibe.dhw_price_control_enabled to be on first"
+                            ),
+                        )
+
             if store_key == "ev_scheduler":
                 floor_cap = snake_data.get("floor_soc_cap_percent")
                 if floor_cap is not None and (

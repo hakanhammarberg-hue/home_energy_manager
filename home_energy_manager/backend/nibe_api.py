@@ -72,11 +72,13 @@ def _status_payload(bess_controller: Any) -> dict:
 
     heating = bess_controller.nibe_heating_last_decision
     dhw = bess_controller.nibe_dhw_last_decision
+    dhw_boost = bess_controller.nibe_dhw_boost_last_decision
 
     return {
         "enabled": settings.get("enabled", False),
         "dhwLuxuryEnabled": settings.get("dhw_luxury_enabled", False),
         "dhwPriceControlEnabled": settings.get("dhw_price_control_enabled", False),
+        "dhwBoostEnabled": settings.get("dhw_boost_enabled", False),
         "heating": {
             "status": heating.status if heating is not None else None,
             "offsetC": heating.heat_offset_c if heating is not None else None,
@@ -86,6 +88,21 @@ def _status_payload(bess_controller: Any) -> dict:
             "status": dhw.status if dhw is not None else None,
             "comfortMode": dhw.comfort_mode if dhw is not None else None,
             "reason": dhw.reason if dhw is not None else None,
+        },
+        # TENTH LEVER (2026-11-21) — see core/nibe/decision.py's TENTH LEVER
+        # section. Null fields are a normal state (boost disabled, or
+        # hasn't ticked yet since startup), same None-tolerant convention
+        # as the dhw/heating blocks above.
+        "dhwBoost": {
+            "status": dhw_boost.status if dhw_boost is not None else None,
+            "comfortMode": dhw_boost.comfort_mode if dhw_boost is not None else None,
+            "targetStartTempC": (
+                dhw_boost.target_start_temp_c if dhw_boost is not None else None
+            ),
+            "targetStopTempC": (
+                dhw_boost.target_stop_temp_c if dhw_boost is not None else None
+            ),
+            "reason": dhw_boost.reason if dhw_boost is not None else None,
         },
     }
 

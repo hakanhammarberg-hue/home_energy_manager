@@ -752,6 +752,18 @@ class SettingsStore:
                 "dhw_price_control_expensive_percentile": 0.65,
                 "dhw_tank_floor_c": 42.0,
                 "dhw_price_control_max_economy_s": 72000.0,
+                # 2026-11-21 — Håkan's "Ok bygg det så" for the TENTH LEVER:
+                # boost DHW toward ~55°C on top of dhw_price_control_enabled's
+                # own cheap-price/solar-surplus condition, instead of a
+                # constant 55°C target. See core/nibe/decision.py's TENTH
+                # LEVER section. Off by default and requires
+                # dhw_price_control_enabled (enforced in backend/api.py) —
+                # installing this code changes nothing until explicitly
+                # turned on in Settings.
+                "dhw_boost_enabled": False,
+                "dhw_boost_start_temp_c": 50.0,
+                "dhw_boost_stop_temp_c": 55.0,
+                "dhw_boost_max_el_add_power_kw": 0.1,
             },
         }
 
@@ -1154,6 +1166,15 @@ class SettingsStore:
                 "dhw_price_control_expensive_percentile": 0.65,
                 "dhw_tank_floor_c": 42.0,
                 "dhw_price_control_max_economy_s": 72000.0,
+                # 2026-11-21 — see this section's top-level default dict
+                # above for the full story. Off/inert on backfill, same
+                # no-behavior-change convention — dhw_boost_enabled stays
+                # False, so an existing install's dhw_price_control_enabled
+                # (if already on) keeps working exactly as before.
+                "dhw_boost_enabled": False,
+                "dhw_boost_start_temp_c": 50.0,
+                "dhw_boost_stop_temp_c": 55.0,
+                "dhw_boost_max_el_add_power_kw": 0.1,
             }
             for key, default_value in nibe_defaults.items():
                 if key not in nibe_section:

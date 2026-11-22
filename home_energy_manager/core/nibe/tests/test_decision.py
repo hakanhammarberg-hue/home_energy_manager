@@ -5,6 +5,11 @@ same way app.py's own `from core.governor import peak_governor` expects).
 
 from core.nibe.decision import (
     DEFAULT_DEGREE_MINUTES_FLOOR,
+    DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW,
+    DEFAULT_DHW_BOOST_START_TEMP_C,
+    DEFAULT_DHW_BOOST_STOP_TEMP_C,
+    DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C,
+    DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C,
     DEFAULT_DHW_PRICE_CONTROL_MAX_ECONOMY_S,
     DEFAULT_DHW_TANK_FLOOR_C,
     DEFAULT_EXPENSIVE_PRICE_PERCENTILE,
@@ -16,6 +21,7 @@ from core.nibe.decision import (
     DEFAULT_PRICE_SPIKE_PERCENTILE,
     DEFAULT_UPGRADE_COOLDOWN_S,
     DEFAULT_WATCHDOG_TIMEOUT_S,
+    decide_dhw_boost,
     decide_dhw_luxury,
     decide_dhw_price_control,
     decide_heating_boost,
@@ -1430,3 +1436,219 @@ def test_dhw_price_control_never_returns_luxury():
         )
         assert d.comfort_mode != "luxury"
         assert d.comfort_mode in (None, "economy", "normal")
+
+
+# ---------------------------------------------------------------------
+# decide_dhw_boost() — TENTH LEVER (2026-11-21)
+# ---------------------------------------------------------------------
+
+# Shared "everything is fine, headroom proven, element off" baseline —
+# individual tests override just the input(s) they're exercising.
+DHW_BOOST_BASELINE = dict(
+    enabled=True,
+    price_control_status="normal_cheap_price",
+    solar_surplus_kw=None,
+    el_add_power_kw=0.0,
+    governor_enabled=False,
+    current_kw=None,
+    target_kw=None,
+    current_luxury_stop_temp_c=DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C,
+)
+
+
+def test_dhw_boost_disabled_is_a_pure_noop_when_band_already_stock():
+    d = decide_dhw_boost(**{**DHW_BOOST_BASELINE, "enabled": False})
+    assert d.status == "disabled"
+    assert d.comfort_mode is None
+    assert d.target_start_temp_c is None
+    assert d.target_stop_temp_c is None
+
+
+def test_dhw_boost_disabled_resets_a_stuck_boosted_band_to_stock():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "enabled": False,
+            "current_luxury_stop_temp_c": DEFAULT_DHW_BOOST_STOP_TEMP_C,
+        }
+    )
+    assert d.status == "disabled_reset_band"
+    assert d.comfort_mode is None
+    assert d.target_start_temp_c == DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C
+    assert d.target_stop_temp_c == DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C
+
+
+def test_dhw_boost_on_cheap_price():
+    d = decide_dhw_boost(**DHW_BOOST_BASELINE)
+    assert d.status == "boost_cheap_price"
+    assert d.comfort_mode == "luxury"
+    assert d.target_start_temp_c == DEFAULT_DHW_BOOST_START_TEMP_C
+    assert d.target_stop_temp_c == DEFAULT_DHW_BOOST_STOP_TEMP_C
+
+
+def test_dhw_boost_on_solar_surplus_even_if_price_is_not_cheap():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "price_control_status": "economy_expensive_price",
+            "solar_surplus_kw": 1.5,
+        }
+    )
+    assert d.status == "boost_solar_surplus"
+    assert d.comfort_mode == "luxury"
+
+
+def test_dhw_boost_no_condition_when_price_not_cheap_and_no_solar():
+    d = decide_dhw_boost(
+        **{**DHW_BOOST_BASELINE, "price_control_status": "economy_expensive_price"}
+    )
+    assert d.status == "no_condition"
+    assert d.comfort_mode is None
+    assert d.target_start_temp_c is None  # band already stock, nothing to restore
+
+
+def test_dhw_boost_does_not_engage_during_forced_normal_tank_floor():
+    # Narrowest, most important gate: a cheap price must not make this
+    # lever fight decide_dhw_price_control()'s own safety override.
+    d = decide_dhw_boost(
+        **{**DHW_BOOST_BASELINE, "price_control_status": "forced_normal_tank_floor"}
+    )
+    assert d.status == "blocked_safety_override"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_does_not_engage_during_forced_normal_max_economy_duration():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "price_control_status": "forced_normal_max_economy_duration",
+        }
+    )
+    assert d.status == "blocked_safety_override"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_solar_surplus_does_not_override_tank_floor_safety():
+    # The solar trigger is independent of price, but it must not be able
+    # to override price control's own safety floors either — only the
+    # voluntary cheap-price/no-override case should ever let solar in.
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "price_control_status": "forced_normal_tank_floor",
+            "solar_surplus_kw": 2.0,
+        }
+    )
+    assert d.status == "blocked_safety_override"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_does_not_engage_in_price_control_deadband():
+    d = decide_dhw_boost(
+        **{**DHW_BOOST_BASELINE, "price_control_status": "held_normal_deadband"}
+    )
+    assert d.status == "no_condition"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_no_condition_restores_a_stuck_boosted_band():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "price_control_status": "economy_expensive_price",
+            "current_luxury_stop_temp_c": DEFAULT_DHW_BOOST_STOP_TEMP_C,
+        }
+    )
+    assert d.status == "no_condition"
+    assert d.comfort_mode is None
+    assert d.target_start_temp_c == DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C
+    assert d.target_stop_temp_c == DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C
+
+
+def test_dhw_boost_blocked_when_el_add_power_unknown():
+    d = decide_dhw_boost(**{**DHW_BOOST_BASELINE, "el_add_power_kw": None})
+    assert d.status == "blocked_el_add_active"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_blocked_when_el_add_power_already_drawing():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "el_add_power_kw": DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW,
+        }
+    )
+    assert d.status == "blocked_el_add_active"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_el_add_power_kill_switch_unwinds_an_active_boost():
+    # The live safety signal must cancel a boost already in progress too,
+    # not just block a new one from starting.
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "el_add_power_kw": 1.5,
+            "current_luxury_stop_temp_c": DEFAULT_DHW_BOOST_STOP_TEMP_C,
+        }
+    )
+    assert d.status == "blocked_el_add_active"
+    assert d.comfort_mode is None
+    assert d.target_start_temp_c == DEFAULT_DHW_LUXURY_STOCK_START_TEMP_C
+    assert d.target_stop_temp_c == DEFAULT_DHW_LUXURY_STOCK_STOP_TEMP_C
+
+
+def test_dhw_boost_just_under_el_add_power_threshold_still_boosts():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "el_add_power_kw": DEFAULT_DHW_BOOST_MAX_EL_ADD_POWER_KW - 0.01,
+        }
+    )
+    assert d.comfort_mode == "luxury"
+
+
+def test_dhw_boost_blocked_by_governor_headroom_even_if_price_is_cheap():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "governor_enabled": True,
+            "current_kw": 5.0,
+            "target_kw": 4.0,
+        }
+    )
+    assert d.status == "blocked_no_headroom"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_missing_headroom_data_fails_closed():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "governor_enabled": True,
+            "current_kw": None,
+            "target_kw": 4.0,
+        }
+    )
+    assert d.status == "blocked_no_headroom"
+    assert d.comfort_mode is None
+
+
+def test_dhw_boost_allowed_when_governor_has_headroom():
+    d = decide_dhw_boost(
+        **{
+            **DHW_BOOST_BASELINE,
+            "governor_enabled": True,
+            "current_kw": 2.0,
+            "target_kw": 4.0,
+        }
+    )
+    assert d.comfort_mode == "luxury"
+
+
+def test_dhw_boost_uses_custom_band_temperatures():
+    d = decide_dhw_boost(
+        **{**DHW_BOOST_BASELINE, "boost_start_temp_c": 48.0, "boost_stop_temp_c": 53.0}
+    )
+    assert d.target_start_temp_c == 48.0
+    assert d.target_stop_temp_c == 53.0

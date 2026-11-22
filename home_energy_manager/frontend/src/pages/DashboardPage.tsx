@@ -10,6 +10,7 @@ import CompactStatusRow from '../components/CompactStatusRow';
 import BatterySocRangeCard from '../components/BatterySocRangeCard';
 import InverterWriteAccessCard from '../components/InverterWriteAccessCard';
 import BatteryOverrideCard from '../components/BatteryOverrideCard';
+import EvSchedulerStatusCard from '../components/EvSchedulerStatusCard';
 import AlertBanner from '../components/AlertBanner';
 import { RuntimeFailureAlerts } from '../components/RuntimeFailureAlerts';
 import api from '../lib/api';
@@ -419,6 +420,28 @@ export default function DashboardPage({
             <div>
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">Batteri</h2>
               <BatteryOverrideCard />
+            </div>
+          </div>
+
+          {/* 2026-11-22: EvSchedulerStatusCard (Fas 5c, built 2026-10-xx
+              alongside core/zaptec/scheduler.py's three-tier price/SOC/
+              solar gate) was never actually mounted anywhere — the
+              component, its hook, and the backend POST /api/ev-scheduler/
+              override endpoint all existed and worked, but no page ever
+              imported the card, so the "Ladda till 100%" override button
+              it renders was never reachable. The Settings page's own EV
+              section description already claimed otherwise
+              ("Override-knappen ... finns på Dashboard-kortet, inte
+              här.") — Håkan caught the mismatch (2026-11-22) after that
+              text sent him looking for a button that didn't exist. Same
+              "action control, full width" placement as BatteryOverrideCard
+              above, its own section for the same reason. */}
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">
+                Elbilsladdning
+              </h2>
+              <EvSchedulerStatusCard />
             </div>
           </div>
 

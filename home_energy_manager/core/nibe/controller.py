@@ -47,14 +47,26 @@ THE WRITE-SAFETY CLASSIFICATION (design decision, 2026-09, revised 2026-09-22)
         but — unlike every other tier here — nothing in the polling loop
         calls it yet; see that method's own docstring for exactly why.
     - BLOCKED   — anything else on the pump: Allow Heating/Allow Additive
-        Heating, degree minutes, defrost parameters, climate setpoints.
-        Deliberately NOT implemented anywhere in this module, on purpose,
-        not by oversight — see core/nibe/__init__.py and decision.py's
-        MECHANISM CHOICE section for why (Allow Heating specifically has
-        an unconfirmed defrost-interaction risk that curve-offset does
-        not share). Adding a write method for any of these needs a
-        deliberate, separate design decision, not an incremental
-        extension of this class.
+        Heating, degree minutes, defrost parameters, most climate
+        setpoints. Deliberately NOT implemented anywhere in this module,
+        on purpose, not by oversight — see core/nibe/__init__.py and
+        decision.py's MECHANISM CHOICE section for why (Allow Heating
+        specifically has an unconfirmed defrost-interaction risk that
+        curve-offset does not share). Adding a write method for any of
+        these needs a deliberate, separate design decision, not an
+        incremental extension of this class.
+    - DHW_BOOST_BAND — number.start_temperature_hw_luxury_47043/
+        number.stop_temperature_hw_luxury_47047 (the Luxury comfort
+        mode's own temperature band). Added 2026-11-21 as its own tier,
+        NOT a loosening of BLOCKED above: this IS the "deliberate,
+        separate design decision" that section calls for, made on Håkan's
+        explicit request (see core/nibe/decision.py's TENTH LEVER
+        section) the same evening decide_dhw_price_control() was
+        confirmed live. Written only while decide_dhw_boost() is actively
+        boosting or actively undoing its own residue — see
+        set_dhw_luxury_temp_band() below for the safety clamp. Every
+        other climate setpoint on the pump remains BLOCKED; this tier
+        covers exactly these two registers, nothing else.
 
 NO FAIL-SAFE ON DISCONNECT (read before wiring this into anything unattended)
     Real hardware SG Ready reverts to Normal automatically if its control
@@ -117,6 +129,17 @@ DHW_COMFORT_MODE_NORMAL = "NORMAL"
 EFFEKTVAKT_MAX_POWER_MIN_KW = 0.0
 EFFEKTVAKT_MAX_POWER_MAX_KW = 45.0
 
+# DHW_BOOST_BAND tier (added 2026-11-21) — see module docstring's write-
+# safety classification section and core/nibe/decision.py's TENTH LEVER
+# section. Deliberately much narrower than the registers' own reported
+# 5-70°C/0.1°C range: this class clamps to a band that stays well inside
+# the pump's confirmed-safe comfort range on either side (never above the
+# stock Luxury stop of 64°C, never below Economy's own 40°C start) — a
+# bug in decision.py's inputs can produce a bad instruction, but it can
+# never reach this class and come out as a setpoint outside this clamp.
+DHW_BOOST_BAND_MIN_TEMP_C = 40.0
+DHW_BOOST_BAND_MAX_TEMP_C = 64.0
+
 
 class NibeController:
     """Reads Nibe F750 heat-offset/DHW state and (when not in test mode) controls it."""
@@ -129,6 +152,8 @@ class NibeController:
         dhw_comfort_mode_entity: str,
         effektvakt_max_power_entity: str | None = None,
         effektvakt_fuse_entity: str | None = None,
+        dhw_luxury_start_temp_entity: str | None = None,
+        dhw_luxury_stop_temp_entity: str | None = None,
         test_mode: bool = True,
     ):
         """Set up the controller.
@@ -150,6 +175,12 @@ class NibeController:
                 input, the other half of its effektvakt function). Never
                 written by this class — informational only, for
                 get_effektvakt_fuse_rating_a().
+            dhw_luxury_start_temp_entity: DHW_BOOST_BAND-tier number, e.g.
+                "number.start_temperature_hw_luxury_47043". Optional
+                (None disables get/set_dhw_luxury_temp_band() — both
+                become no-ops) same as the effektvakt entities above.
+            dhw_luxury_stop_temp_entity: DHW_BOOST_BAND-tier number, e.g.
+                "number.stop_temperature_hw_luxury_47047".
             test_mode: Start safe by default, same idiom as
                 ZaptecController — a caller must explicitly pass False (or
                 call set_test_mode(False) later) to allow real writes.
@@ -162,6 +193,8 @@ class NibeController:
         self.heat_offset_entity = heat_offset_entity
         self.effektvakt_max_power_entity = effektvakt_max_power_entity
         self.effektvakt_fuse_entity = effektvakt_fuse_entity
+        self.dhw_luxury_start_temp_entity = dhw_luxury_start_temp_entity
+        self.dhw_luxury_stop_temp_entity = dhw_luxury_stop_temp_entity
         self.dhw_comfort_mode_entity = dhw_comfort_mode_entity
         self.test_mode = test_mode
         self.session = requests.Session()
@@ -262,6 +295,23 @@ class NibeController:
         except ValueError:
             return None
 
+    def get_dhw_luxury_stop_temp_c(self) -> float | None:
+        """DHW_BOOST_BAND tier read. Current
+        number.stop_temperature_hw_luxury_47047 value, or None if
+        dhw_luxury_stop_temp_entity wasn't configured, or the register is
+        unavailable. decide_dhw_boost() uses this to tell its own
+        boosted-band residue apart from the pump's stock 64.0°C — see
+        core/nibe/decision.py's TENTH LEVER section."""
+        if self.dhw_luxury_stop_temp_entity is None:
+            return None
+        raw = self._get_raw_state(self.dhw_luxury_stop_temp_entity)
+        if raw is None:
+            return None
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
     # ------------------------------------------------------------------
     # Writes — gated by test_mode, deny-by-default, same idiom as
     # ZaptecController._call_service.
@@ -304,6 +354,73 @@ class NibeController:
             data={"option": mode},
             description=f"set {self.dhw_comfort_mode_entity} to {mode!r}",
         )
+
+    def set_dhw_luxury_temp_band(self, start_temp_c: float, stop_temp_c: float) -> bool:
+        """DHW_BOOST_BAND tier. Writes BOTH
+        number.start_temperature_hw_luxury_47043 and
+        number.stop_temperature_hw_luxury_47047 — see module docstring's
+        write-safety classification section and core/nibe/decision.py's
+        TENTH LEVER section for why this register pair, previously
+        BLOCKED, now has its own tier.
+
+        Each value is clamped to
+        [DHW_BOOST_BAND_MIN_TEMP_C, DHW_BOOST_BAND_MAX_TEMP_C]
+        independently, same defense-in-depth idiom as set_heat_offset()/
+        set_effektvakt_max_power_kw() — decision.py's own TENTH LEVER
+        constants already sit well inside this range, so clamping should
+        never actually trigger in normal operation; it exists purely as a
+        second, independent backstop.
+
+        Returns False (no HA calls at all) without attempting either
+        write if EITHER entity wasn't configured — this pair is always
+        written together, matching how decide_dhw_boost() always returns
+        both temperatures together or neither (see its own docstring).
+        Returns True only if BOTH underlying writes succeeded; a partial
+        failure (e.g. HA accepts the start write but rejects the stop
+        write) is logged by _call_service for each register individually
+        and reported here as an overall failure so a caller doesn't
+        mistake a half-applied band for a successful boost.
+        """
+        if self.dhw_luxury_start_temp_entity is None or self.dhw_luxury_stop_temp_entity is None:
+            logger.warning(
+                "set_dhw_luxury_temp_band(%s, %s) called but luxury temp "
+                "band entities not configured — no-op",
+                start_temp_c,
+                stop_temp_c,
+            )
+            return False
+        clamped_start = max(
+            DHW_BOOST_BAND_MIN_TEMP_C, min(DHW_BOOST_BAND_MAX_TEMP_C, start_temp_c)
+        )
+        clamped_stop = max(
+            DHW_BOOST_BAND_MIN_TEMP_C, min(DHW_BOOST_BAND_MAX_TEMP_C, stop_temp_c)
+        )
+        if clamped_start != start_temp_c or clamped_stop != stop_temp_c:
+            logger.warning(
+                "set_dhw_luxury_temp_band(%s, %s) clamped to (%s, %s) "
+                "(safety range %s-%s)",
+                start_temp_c,
+                stop_temp_c,
+                clamped_start,
+                clamped_stop,
+                DHW_BOOST_BAND_MIN_TEMP_C,
+                DHW_BOOST_BAND_MAX_TEMP_C,
+            )
+        start_ok = self._call_service(
+            domain="number",
+            service="set_value",
+            entity_id=self.dhw_luxury_start_temp_entity,
+            data={"value": clamped_start},
+            description=f"set {self.dhw_luxury_start_temp_entity} to {clamped_start}",
+        )
+        stop_ok = self._call_service(
+            domain="number",
+            service="set_value",
+            entity_id=self.dhw_luxury_stop_temp_entity,
+            data={"value": clamped_stop},
+            description=f"set {self.dhw_luxury_stop_temp_entity} to {clamped_stop}",
+        )
+        return start_ok and stop_ok
 
     def set_effektvakt_max_power_kw(self, max_power_kw: float) -> bool:
         """EFFEKTVAKT tier. Writes number.max_int_add_power_47212 — caps
