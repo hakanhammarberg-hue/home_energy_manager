@@ -1314,6 +1314,34 @@ class BESSController:
         # nibe_decision's SIXTH section. seconds_since_offset_last_changed
         # is computed from the *previous* tick's stored timestamp, before
         # this tick's state update below.
+        #
+        # 2026-11-29 fix: nibe_heat_offset_last_applied_c/
+        # _last_changed_monotonic are plain in-memory attributes — they
+        # start (and restart) as None, which decide_heating_boost reads as
+        # "no proof of a recent change" and lets straight through with no
+        # cooldown at all. That's correct for a genuine fresh install, but
+        # every add-on restart hit the same reset, silently re-arming the
+        # 20-minute anti-flap window to zero regardless of how recently
+        # the register had actually last changed. Before trusting a bare
+        # None here, try once to reconstruct the real state from HA's own
+        # last_changed timestamp for the register — same data a human
+        # checking the entity's history page would see — so a restart
+        # can't quietly disable the cooldown for its first upgrade.
+        if self.nibe_heat_offset_last_applied_c is None:
+            seeded = self.nibe_controller.get_heat_offset_with_change_age()
+            if seeded is not None:
+                seeded_value, seeded_age_s = seeded
+                self.nibe_heat_offset_last_applied_c = int(seeded_value)
+                self.nibe_heat_offset_last_changed_monotonic = (
+                    time.monotonic() - seeded_age_s
+                )
+                logger.info(
+                    "Seeded heat-offset anti-flap state from HA: %s, last "
+                    "changed %.0fs ago",
+                    self.nibe_heat_offset_last_applied_c,
+                    seeded_age_s,
+                )
+
         seconds_since_offset_last_changed = (
             None
             if self.nibe_heat_offset_last_changed_monotonic is None
@@ -1369,15 +1397,30 @@ class BESSController:
         )
         self.nibe_heating_last_decision = heating_decision
         if heating_decision.heat_offset_c is not None:
-            # Update the anti-flap clock BEFORE applying, so it reflects
-            # this cycle's actual change (or lack of one) for next time.
-            if (
+            value_changed = (
                 self.nibe_heat_offset_last_applied_c is None
                 or heating_decision.heat_offset_c != self.nibe_heat_offset_last_applied_c
-            ):
+            )
+            # Update the anti-flap clock BEFORE applying, so it reflects
+            # this cycle's actual change (or lack of one) for next time.
+            if value_changed:
                 self.nibe_heat_offset_last_changed_monotonic = time.monotonic()
             self.nibe_heat_offset_last_applied_c = heating_decision.heat_offset_c
-            self.nibe_controller.set_heat_offset(heating_decision.heat_offset_c)
+            # 2026-11-29: only actually write the register when the value
+            # is changing. This used to call set_heat_offset()
+            # unconditionally every ~30s tick, rewriting the SAME value to
+            # the pump dozens of times an hour even when nothing had
+            # changed (visible in the add-on log as a "Nibe write sent"
+            # line every single cycle, day and night). Harmless to the
+            # heating itself, but needless Modbus traffic/register wear on
+            # top of an already Modbus-constrained inverter/pump link —
+            # and it made the add-on log far noisier than the actual
+            # decision history, which complicated diagnosing the week's
+            # flapping investigation. get_heat_offset()'s own heartbeat
+            # read (just above, unconditional) still keeps the watchdog
+            # alive regardless of whether this write happens.
+            if value_changed:
+                self.nibe_controller.set_heat_offset(heating_decision.heat_offset_c)
 
         # Fas 4e (2026-09-26): legionella-guard input — see nibe_decision's
         # SEVENTH section. Computed from the *previous* tick's stored

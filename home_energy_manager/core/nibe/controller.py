@@ -101,6 +101,7 @@ WHY A SEPARATE CLASS, NOT PART OF ZaptecController
 
 import logging
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -234,6 +235,42 @@ class NibeController:
             return None
         self.last_contact_monotonic = time.monotonic()
         return value
+
+    def get_heat_offset_with_change_age(self) -> tuple[float, float] | None:
+        """(current value, seconds since HA's own last_changed for this
+        register) — or None if either half is unavailable/unparseable.
+
+        Added 2026-11-29. Bug found while investigating a week (22-29 nov)
+        of heat_offset_s1_47011 flapping: _apply_anti_flap() in
+        core.nibe.decision is correct in isolation (verified by a
+        reproducing test), but app.py's _poll_nibe only ever tracked
+        "when did THIS add-on process last see the value change" in a
+        plain in-memory attribute, reset to None on every nibe.enabled
+        toggle-off AND (more importantly) lost entirely on every add-on
+        restart. A fresh None reads as "no proof of a recent change" —
+        decide_heating_boost's own documented burden-of-proof convention
+        — so the very first poll after any restart let an upgrade straight
+        through with zero cooldown, however recently the register had
+        actually last changed. Given how often this installation's add-on
+        has needed rebuilding/restarting this autumn (see the live-status
+        doc), that gap alone plausibly explains most of the week's 57%
+        cooldown-violation rate, with no bug in the anti-flap algorithm
+        itself.
+
+        This does NOT update last_contact_monotonic/the watchdog the way
+        get_heat_offset() does — it's meant to be called once, to seed
+        app.py's in-memory anti-flap state at the first tick after a
+        (re)start, not on every cycle's watchdog heartbeat.
+        """
+        result = self._get_raw_state_with_changed_age(self.heat_offset_entity)
+        if result is None:
+            return None
+        raw_state, age_s = result
+        try:
+            value = float(raw_state)
+        except ValueError:
+            return None
+        return value, age_s
 
     def seconds_since_last_contact(self) -> float | None:
         """Seconds since get_heat_offset() last confirmed a live read from
@@ -512,3 +549,37 @@ class NibeController:
         if state in ("unavailable", "unknown", None):
             return None
         return state
+
+    def _get_raw_state_with_changed_age(self, entity_id: str) -> tuple[str, float] | None:
+        """Like _get_raw_state(), but also returns how many seconds ago
+        HA's own last_changed timestamp for this entity ticked over.
+
+        Added 2026-11-29 for get_heat_offset_with_change_age() below — see
+        that method's docstring for why this exists (reconstructing
+        anti-flap timing across an add-on restart). Deliberately a
+        separate method rather than changing _get_raw_state()'s return
+        shape, since every other caller of that method only wants the
+        bare value and the "None on any missing/unavailable/unparseable
+        data" contract must stay identical for them.
+        """
+        url = f"{self.base_url}/api/states/{entity_id}"
+        try:
+            response = self.session.get(url, headers=self.headers, timeout=10)
+            response.raise_for_status()
+        except requests.RequestException as e:
+            logger.warning("Could not reach Home Assistant for %s: %s", entity_id, e)
+            return None
+
+        data = response.json()
+        state = data.get("state")
+        if state in ("unavailable", "unknown", None):
+            return None
+        ts_raw = data.get("last_changed") or data.get("last_updated")
+        if not ts_raw:
+            return None
+        try:
+            changed_at = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        age_s = (datetime.now(timezone.utc) - changed_at).total_seconds()
+        return state, max(age_s, 0.0)
