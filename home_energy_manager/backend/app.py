@@ -1663,6 +1663,24 @@ class BESSController:
             settings["override_force_charge_until"] = None
             self.settings_store.save_section("battery_override", settings)
 
+    def _poll_battery_health(self) -> None:
+        """Fas 7 (2026-12-02): the 30s tick for the battery-charge-stall
+        early-warning alert — see core/bess/battery_health.py's module
+        docstring for the incident that motivated this (a days-long BMS
+        communication stall that left the battery commanded to charge with
+        zero actual current flowing, undetected until Håkan happened to
+        look).
+
+        Unlike _poll_battery_override, this touches no settings_store
+        section and writes no hardware — BatterySystemManager.
+        poll_battery_health() is entirely self-contained (reads its own
+        already-tracked state) and records/clears the dashboard alert
+        itself via the same runtime-failure-tracker surface every other
+        banner in this app already uses, so there is nothing left for this
+        method to do beyond calling it on the shared 30s cadence.
+        """
+        self.system.poll_battery_health()
+
     def _load_options(self):
         """Load InfluxDB options from /data/options.json.
 
@@ -1906,6 +1924,19 @@ class BESSController:
             self._poll_battery_override,
             IntervalTrigger(seconds=30),
             id="battery_override_poll",
+            misfire_grace_time=30,
+        )
+
+        # Fas 7 (2026-12-02): early-warning alert for a commanded-but-not-
+        # actually-charging battery — see _poll_battery_health's own
+        # docstring and core/bess/battery_health.py's module docstring for
+        # the incident that motivated this. Same 30s cadence as the other
+        # poll jobs above; purely observational (no hardware writes), so it
+        # is safe to run independently of battery_override_poll/nibe_poll.
+        self.scheduler.add_job(
+            self._poll_battery_health,
+            IntervalTrigger(seconds=30),
+            id="battery_health_poll",
             misfire_grace_time=30,
         )
 

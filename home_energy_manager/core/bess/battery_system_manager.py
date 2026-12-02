@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 
 import requests
 
-from . import battery_override, time_utils
+from . import battery_health, battery_override, time_utils
 from .consumption_overlay import apply_overlay, period_starts_from
 from .daily_view_builder import DailyView, DailyViewBuilder
 from .daily_view_store import DailyViewStore
@@ -213,6 +213,14 @@ class BatterySystemManager:
         self._battery_override_last_decision: (
             battery_override.ForcedChargeDecision | None
         ) = None
+        # Fas 7 (2026-12-02) -- battery_health's own stall-detection clock:
+        # when the currently-active charge command (DP-scheduled or a
+        # forced-charge window, see poll_battery_health) began. Ephemeral,
+        # same treatment as the fields above -- reset to None the instant
+        # charge_commanded goes False, and starts fresh on every process
+        # restart, which is the safe default (never claims a stall is
+        # longer than this process has actually observed).
+        self._charge_command_started_at: datetime | None = None
         # Cached from settings_store by poll_forced_charge's own 30s tick
         # (the one method that receives it from backend/app.py, which is
         # the only thing in this app allowed to read settings_store — see
@@ -4019,6 +4027,71 @@ class BatterySystemManager:
             self._override_until = None
 
         self._battery_override_last_decision = decision
+        return decision
+
+    def poll_battery_health(self) -> battery_health.BatteryHealthDecision:
+        """30s-tick entry point for backend/app.py's _poll_battery_health
+        (Fas 7, 2026-12-02 — see core/bess/battery_health.py's module
+        docstring for the full design and the incident that motivated it).
+
+        Purely observational: unlike poll_forced_charge, this never writes
+        to hardware. It only decides whether a dashboard alert banner
+        should be showing via self._runtime_failure_tracker, reusing the
+        same mechanism (and the same 30s-polled dashboard surface) as every
+        other runtime failure in this app — no new API endpoint or frontend
+        component needed.
+
+        Independent of poll_forced_charge's own tick (does not assume
+        which one ran first this cycle): refreshes the idle-power clock
+        itself via _update_last_nonzero_battery_power, same as that method
+        does.
+        """
+        if not self.is_configured or self._controller is None:
+            return battery_health.BatteryHealthDecision(
+                active=False, reason="none", stalled_minutes=None, message=""
+            )
+
+        now = time_utils.now()
+        self._update_last_nonzero_battery_power(now)
+
+        current_soc = self._get_current_battery_soc()
+        charge_commanded = self._desired_grid_charge or (
+            battery_override.is_forced_charge_window_open(
+                now=now,
+                soc_percent=current_soc,
+                max_soc_percent=self.battery_settings.max_soc,
+                override_until=self._override_until,
+                pulse_until=self._anti_dormancy_pulse_until,
+            )
+        )
+
+        if charge_commanded:
+            if self._charge_command_started_at is None:
+                self._charge_command_started_at = now
+        else:
+            self._charge_command_started_at = None
+
+        decision = battery_health.decide_battery_health_alert(
+            now=now,
+            charge_commanded=charge_commanded,
+            charge_command_started_at=self._charge_command_started_at,
+            last_nonzero_power_ts=self._last_nonzero_battery_power_ts,
+        )
+
+        if decision.active:
+            self._runtime_failure_tracker.record_failure_once(
+                category="battery_health_stall",
+                operation="Batteriladdning verkar ha stannat",
+                error=Exception(decision.message),
+                context={"stalled_minutes": decision.stalled_minutes},
+            )
+            logger.warning(
+                "Battery health: charge commanded but no power for %.0f min",
+                decision.stalled_minutes or 0.0,
+            )
+        else:
+            self._runtime_failure_tracker.dismiss_by_category("battery_health_stall")
+
         return decision
 
     def get_settings(self):
