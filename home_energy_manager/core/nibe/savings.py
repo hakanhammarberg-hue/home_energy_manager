@@ -166,3 +166,134 @@ def estimate_reduction_savings(
         heat_loss_coefficient_kw_per_c=heat_loss_coefficient_kw_per_c,
         assumed_cop=assumed_cop,
     )
+
+
+# --- Savings/advisor view, Fas 9 (2026-12-07) --------------------------------
+#
+# WHY THIS SECOND MODEL EXISTS: the function above deliberately only counts
+# the FIFTH LEVER's reduction hours, because the three boost branches
+# (engaged_solar_surplus, engaged_cheap_price, engaged_price_spike_ahead)
+# spend MORE energy to bank comfort for later rather than reduce net
+# consumption — see the module docstring above. That's still correct for a
+# "did this lower my bill today" headline figure, but it throws away a real
+# and honestly-computable number: those boost hours exist specifically
+# BECAUSE the price was cheap right then, so there's value in running them
+# now instead of at some average hour — just not "savings" in the same
+# sense. estimate_boost_shift_value gives that number its own honest label
+# ("value shifted to a cheaper hour") instead of folding it into the
+# reduction total and overclaiming.
+#
+# SAME DEGREE-HOUR MODEL, MIRRORED: a positive heat_offset_s1 (any of the
+# three boost branches) asks for MORE heat than neutral by the same
+# magnitude convention decision.py's levers already use, so the "extra"
+# energy consumed this hour is estimated with the identical formula as the
+# reduction side, just unsigned and applied to offset_c > 0 instead of < 0:
+#     shifted_kwh = offset_c * HEAT_LOSS_COEFFICIENT_KW_PER_C / ASSUMED_COP
+# The kr value of moving that kWh to THIS hour rather than a typical hour is
+# then valued against the day's own average spot price (the only "what
+# would have been paid otherwise" reference available without inventing a
+# counterfactual schedule):
+#     shifted_value_kr = shifted_kwh * (day_avg_price_ore - price_ore) / 100
+# This can legitimately come out negative for a given hour (boost ran during
+# an above-average-priced hour anyway) — not clamped to zero, since hiding
+# that would misrepresent the model rather than just report what it says.
+#
+# THIS IS A MODEL, NOT A MEASUREMENT, same caveat as estimate_reduction_
+# savings above — every caller must label it "uppskattat" same as that one.
+
+
+@dataclass(frozen=True)
+class HourlyShiftRow:
+    """One hour's contribution to the boost-shift-value estimate.
+
+    active: True iff the actually-applied heat_offset_s1 value was positive
+        that hour — i.e. any of the three boost branches was in effect.
+    shifted_kwh: the modeled extra energy consumed this hour due to boost,
+        or None if the hour wasn't active.
+    shifted_value_kr: shifted_kwh valued against the day's average price
+        (see module note above), or None whenever shifted_kwh is None OR
+        either price input was unavailable.
+    """
+
+    timestamp: str
+    offset_c: float | None
+    price_ore_per_kwh: float | None
+    active: bool
+    shifted_kwh: float | None
+    shifted_value_kr: float | None
+
+
+@dataclass(frozen=True)
+class ShiftEstimate:
+    hours: list[HourlyShiftRow]
+    total_shifted_kwh: float
+    total_shifted_value_kr: float
+    active_hours: int
+    day_avg_price_ore_per_kwh: float | None
+    heat_loss_coefficient_kw_per_c: float
+    assumed_cop: float
+
+
+def estimate_boost_shift_value(
+    hourly: list[tuple[str, float | None, float | None]],
+    *,
+    day_avg_price_ore_per_kwh: float | None,
+    heat_loss_coefficient_kw_per_c: float = DEFAULT_HEAT_LOSS_COEFFICIENT_KW_PER_C,
+    assumed_cop: float = DEFAULT_ASSUMED_COP,
+) -> ShiftEstimate:
+    """Estimate the kr value of running the three boost levers now (a cheap
+    hour) rather than at a typical hour, from the same caller-assembled
+    per-hour series estimate_reduction_savings takes.
+
+    hourly: list of (timestamp, offset_c, price_ore_per_kwh) tuples — same
+        shape and sourcing convention as estimate_reduction_savings' own
+        `hourly` parameter (caller owns aligning offset history with price
+        history; see that function's docstring).
+    day_avg_price_ore_per_kwh: the single reference price every active
+        hour's value is compared against — the comparison baseline this
+        model uses for "what would otherwise have been paid" (see module
+        note above). None whenever the caller has no price data for the day
+        at all, in which case every shifted_value_kr comes back None (the
+        kWh estimate alone is still returned, same "a missing price doesn't
+        zero out the kWh estimate" stance as estimate_reduction_savings).
+    """
+    rows: list[HourlyShiftRow] = []
+    total_kwh = 0.0
+    total_kr = 0.0
+    active_hours = 0
+
+    for timestamp, offset_c, price_ore in hourly:
+        active = offset_c is not None and offset_c > 0
+        shifted_kwh: float | None = None
+        shifted_value_kr: float | None = None
+
+        if active and offset_c is not None:
+            shifted_kwh = offset_c * heat_loss_coefficient_kw_per_c / assumed_cop
+            total_kwh += shifted_kwh
+            active_hours += 1
+            if price_ore is not None and day_avg_price_ore_per_kwh is not None:
+                shifted_value_kr = (
+                    shifted_kwh * (day_avg_price_ore_per_kwh - price_ore) / 100.0
+                )
+                total_kr += shifted_value_kr
+
+        rows.append(
+            HourlyShiftRow(
+                timestamp=timestamp,
+                offset_c=offset_c,
+                price_ore_per_kwh=price_ore,
+                active=active,
+                shifted_kwh=shifted_kwh,
+                shifted_value_kr=shifted_value_kr,
+            )
+        )
+
+    return ShiftEstimate(
+        hours=rows,
+        total_shifted_kwh=total_kwh,
+        total_shifted_value_kr=total_kr,
+        active_hours=active_hours,
+        day_avg_price_ore_per_kwh=day_avg_price_ore_per_kwh,
+        heat_loss_coefficient_kw_per_c=heat_loss_coefficient_kw_per_c,
+        assumed_cop=assumed_cop,
+    )

@@ -6,6 +6,7 @@ test_decision.py/test_history.py.
 from core.nibe.savings import (
     DEFAULT_ASSUMED_COP,
     DEFAULT_HEAT_LOSS_COEFFICIENT_KW_PER_C,
+    estimate_boost_shift_value,
     estimate_reduction_savings,
 )
 
@@ -84,4 +85,75 @@ def test_empty_input_returns_zeroed_estimate():
     assert estimate.hours == []
     assert estimate.total_avoided_kwh == 0.0
     assert estimate.total_savings_kr == 0.0
+    assert estimate.active_hours == 0
+
+
+# --- estimate_boost_shift_value ----------------------------------------------
+
+
+def test_shift_negative_offset_is_not_active():
+    hourly = [("2026-12-07T01:00:00+00:00", -2.0, 50.0)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=100.0)
+    assert estimate.active_hours == 0
+    assert estimate.total_shifted_kwh == 0.0
+    assert estimate.total_shifted_value_kr == 0.0
+    assert estimate.hours[0].active is False
+    assert estimate.hours[0].shifted_kwh is None
+
+
+def test_shift_zero_offset_is_not_active():
+    hourly = [("2026-12-07T01:00:00+00:00", 0.0, 50.0)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=100.0)
+    assert estimate.active_hours == 0
+
+
+def test_shift_positive_offset_below_average_price_has_positive_value():
+    hourly = [("2026-12-07T03:00:00+00:00", 2.0, 50.0)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=100.0)
+
+    expected_kwh = 2.0 * DEFAULT_HEAT_LOSS_COEFFICIENT_KW_PER_C / DEFAULT_ASSUMED_COP
+    expected_kr = expected_kwh * (100.0 - 50.0) / 100.0
+
+    assert estimate.active_hours == 1
+    row = estimate.hours[0]
+    assert row.active is True
+    assert row.shifted_kwh == expected_kwh
+    assert row.shifted_value_kr == expected_kr
+    assert estimate.total_shifted_value_kr == expected_kr
+
+
+def test_shift_positive_offset_above_average_price_has_negative_value():
+    hourly = [("2026-12-07T03:00:00+00:00", 2.0, 150.0)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=100.0)
+
+    row = estimate.hours[0]
+    assert row.shifted_value_kr is not None
+    assert row.shifted_value_kr < 0.0
+
+
+def test_shift_missing_day_avg_price_still_counts_kwh_not_kr():
+    hourly = [("2026-12-07T03:00:00+00:00", 2.0, 50.0)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=None)
+
+    assert estimate.active_hours == 1
+    assert estimate.total_shifted_kwh > 0.0
+    assert estimate.total_shifted_value_kr == 0.0
+    assert estimate.hours[0].shifted_value_kr is None
+    assert estimate.day_avg_price_ore_per_kwh is None
+
+
+def test_shift_missing_hour_price_still_counts_kwh_not_kr():
+    hourly = [("2026-12-07T03:00:00+00:00", 2.0, None)]
+    estimate = estimate_boost_shift_value(hourly, day_avg_price_ore_per_kwh=100.0)
+
+    assert estimate.active_hours == 1
+    assert estimate.total_shifted_kwh > 0.0
+    assert estimate.total_shifted_value_kr == 0.0
+
+
+def test_shift_empty_input_returns_zeroed_estimate():
+    estimate = estimate_boost_shift_value([], day_avg_price_ore_per_kwh=100.0)
+    assert estimate.hours == []
+    assert estimate.total_shifted_kwh == 0.0
+    assert estimate.total_shifted_value_kr == 0.0
     assert estimate.active_hours == 0

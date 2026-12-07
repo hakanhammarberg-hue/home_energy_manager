@@ -43,6 +43,7 @@ from fastapi import APIRouter, HTTPException
 from loguru import logger
 
 from core.bess import time_utils
+from core.nibe.advisor import generate_tips
 from core.nibe.history import (
     CLIMATE_ENTITY,
     CLIMATE_TARGET_KEY,
@@ -56,9 +57,20 @@ from core.nibe.history import (
     fetch_history_series,
 )
 from core.nibe.live import fetch_live_snapshot
-from core.nibe.savings import estimate_reduction_savings
+from core.nibe.savings import (
+    SavingsEstimate,
+    ShiftEstimate,
+    estimate_boost_shift_value,
+    estimate_reduction_savings,
+)
+from core.nibe.savings_calibration import CalibrationResult, compare_calibration
+from core.nibe.savings_store import DailyNibeSavingsRecord
 
 router = APIRouter()
+
+# HA's default recorder retention ceiling (~10 days) — same bound /api/nibe/
+# history clamps `hours` to, reused here for the calibration panel's lookback.
+CALIBRATION_MAX_HOURS = 240
 
 
 def _status_payload(bess_controller: Any) -> dict:
@@ -210,21 +222,18 @@ async def get_nibe_live() -> dict:
     return payload
 
 
-@router.get("/api/nibe/savings")
-async def get_nibe_savings() -> dict:
-    """Today-so-far estimated savings from the price-peak reduction lever
-    (core/nibe/decision.py's FIFTH LEVER, "reduced_expensive_price") — see
-    core/nibe/savings.py's module docstring for the full methodology and
-    why it's scoped to today only and to this one lever.
+def compute_todays_nibe_estimates(
+    bess_controller: Any,
+) -> tuple[SavingsEstimate, ShiftEstimate]:
+    """Assemble today-so-far's (reduction, boost-shift) estimate pair —
+    shared by GET /api/nibe/savings, GET /api/nibe/savings/advisor, and
+    backend/app.py's hourly savings-rollover persist (Fas 9, 2026-12-07), so
+    the background poll and the on-demand endpoints can't drift out of sync
+    and don't each re-derive the same HA-history assembly.
 
-    Assembles two independent things onto the same hourly grid:
-      1. The actually-applied number.heat_offset_s1 register value for each
-         hour since local midnight, via history.py's existing HA-recorder
-         read (same source /api/nibe/history already uses).
-      2. That hour's spot price, averaged from today's already-cached
-         quarter-hourly buy-price array (core.bess.price_manager) — the
-         same array _poll_nibe reads every cycle, so this costs no extra
-         Nordpool/price-source call.
+    Returns (SavingsEstimate, ShiftEstimate) — see core/nibe/savings.py's
+    module docstring for what each one actually models and why they're kept
+    separate (reduction vs. shifted-to-a-cheaper-hour).
 
     Scoped to TODAY ONLY (not a rolling 24h/48h window like /history):
     price_manager only ever holds the CURRENT day's full price array —
@@ -232,29 +241,24 @@ async def get_nibe_savings() -> dict:
     window that crosses midnight, so extending this past today would mean
     silently pairing some hours with the wrong day's price. Today-so-far is
     the honest boundary of what's actually computable right now (see the
-    design doc's Del 2 for the 2-day-window future-work note).
+    design doc's Del 2 for the 2-day-window future-work note) — the daily
+    persisted trend (core/nibe/savings_store.py) is what accumulates this
+    past a single day, by calling this once an hour and keeping the last
+    write before each midnight.
 
-    Returns a zeroed estimate (not an error) whenever Home Assistant's
+    Returns a zeroed estimate pair (not an error) whenever Home Assistant's
     history endpoint or the price source has nothing yet — same
-    None/empty-tolerant convention as /api/nibe/history and
-    /api/nibe/status.
+    None/empty-tolerant convention as /api/nibe/history and /api/nibe/
+    status.
     """
-    from app import bess_controller
-
     controller = bess_controller.nibe_controller
     tz = time_utils.TIMEZONE
     now_local = datetime.now(tz)
     midnight_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
     hours_elapsed = max(1, int((now_local - midnight_local).total_seconds() // 3600) + 1)
 
-    empty_response = {
-        "hours": [],
-        "totalAvoidedKwh": 0.0,
-        "totalSavingsKr": 0.0,
-        "activeHours": 0,
-        "heatLossCoefficientKwPerC": None,
-        "assumedCop": None,
-    }
+    empty_reduction = estimate_reduction_savings([])
+    empty_shift = estimate_boost_shift_value([], day_avg_price_ore_per_kwh=None)
 
     # Same "one extra lookback hour, then drop it" padding /api/nibe/history
     # uses — build_hourly_series has no baseline for its very first bucket
@@ -263,13 +267,13 @@ async def get_nibe_savings() -> dict:
         controller.base_url, controller.headers, hours_elapsed + 1, [HEAT_OFFSET_ENTITY]
     )
     if not series or not series.get(HEAT_OFFSET_ENTITY):
-        return empty_response
+        return empty_reduction, empty_shift
 
     end_utc = now_local.astimezone(UTC)
     start_utc = midnight_local.astimezone(UTC)
     rows = build_hourly_series(series, start_utc - timedelta(hours=1), end_utc)[1:]
     if not rows:
-        return empty_response
+        return empty_reduction, empty_shift
 
     try:
         today_prices_ore = [
@@ -292,7 +296,29 @@ async def get_nibe_savings() -> dict:
         price_ore = sum(quarter_prices) / len(quarter_prices) if quarter_prices else None
         hourly_inputs.append((row["timestamp"], row.get(HEAT_OFFSET_ENTITY), price_ore))
 
-    estimate = estimate_reduction_savings(hourly_inputs)
+    reduction = estimate_reduction_savings(hourly_inputs)
+
+    known_prices = [p for p in today_prices_ore if p is not None]
+    day_avg_price_ore = sum(known_prices) / len(known_prices) if known_prices else None
+    shift = estimate_boost_shift_value(
+        hourly_inputs, day_avg_price_ore_per_kwh=day_avg_price_ore
+    )
+
+    return reduction, shift
+
+
+@router.get("/api/nibe/savings")
+async def get_nibe_savings() -> dict:
+    """Today-so-far estimated savings from the price-peak reduction lever
+    (core/nibe/decision.py's FIFTH LEVER, "reduced_expensive_price") — see
+    core/nibe/savings.py's module docstring for the full methodology and
+    why it's scoped to today only and to this one lever. See
+    compute_todays_nibe_estimates' own docstring for the shared assembly
+    this endpoint is a thin JSON wrapper around.
+    """
+    from app import bess_controller
+
+    estimate, _shift = compute_todays_nibe_estimates(bess_controller)
 
     return {
         "hours": [
@@ -311,6 +337,127 @@ async def get_nibe_savings() -> dict:
         "activeHours": estimate.active_hours,
         "heatLossCoefficientKwPerC": estimate.heat_loss_coefficient_kw_per_c,
         "assumedCop": estimate.assumed_cop,
+    }
+
+
+def _daily_record_payload(record: DailyNibeSavingsRecord) -> dict:
+    return {
+        "date": record.date,
+        "totalSavingsKr": record.total_savings_kr,
+        "totalAvoidedKwh": record.total_avoided_kwh,
+        "activeHours": record.active_hours,
+        "totalShiftedValueKr": record.total_shifted_value_kr,
+        "totalShiftedKwh": record.total_shifted_kwh,
+        "boostActiveHours": record.boost_active_hours,
+        "heatLossCoefficientKwPerC": record.heat_loss_coefficient_kw_per_c,
+        "assumedCop": record.assumed_cop,
+    }
+
+
+def _fetch_calibration_hourly_inputs(
+    bess_controller: Any, hours: int
+) -> list[tuple[str, float | None, float | None]]:
+    """Assemble (timestamp, offset_c, space_heating_kwh) triples over the
+    last `hours` of HA recorder history — the same total-minus-hot-water
+    split GET /api/nibe/history already computes, reused here as
+    core/nibe/savings_calibration.py's input shape."""
+    controller = bess_controller.nibe_controller
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=hours)
+
+    series = fetch_history_series(
+        controller.base_url,
+        controller.headers,
+        hours + 1,
+        [HEAT_OFFSET_ENTITY, COMPR_ENERGY_TOTAL_ENTITY, COMPR_ENERGY_HW_ENTITY],
+    )
+    if not series:
+        return []
+
+    rows = build_hourly_series(series, start - timedelta(hours=1), end)[1:]
+    hourly_inputs: list[tuple[str, float | None, float | None]] = []
+    for row in rows:
+        total_kwh = row.get(f"{COMPR_ENERGY_TOTAL_ENTITY}__delta")
+        hw_kwh = row.get(f"{COMPR_ENERGY_HW_ENTITY}__delta")
+        space_heating_kwh = (
+            max(0.0, total_kwh - hw_kwh)
+            if total_kwh is not None and hw_kwh is not None
+            else None
+        )
+        hourly_inputs.append((row["timestamp"], row.get(HEAT_OFFSET_ENTITY), space_heating_kwh))
+    return hourly_inputs
+
+
+@router.get("/api/nibe/savings/advisor")
+async def get_nibe_savings_advisor(days: int = 30) -> dict:
+    """Combined savings/advisor view (Fas 9, 2026-12-07): today's full
+    estimate pair, the persisted daily trend, the calibration comparison,
+    and a handful of rule-based text tips — see core/nibe/savings_store.py,
+    core/nibe/savings_calibration.py and core/nibe/advisor.py's own module
+    docstrings for what each piece actually is and its own honesty caveats.
+
+    `days` (history length) is clamped to [1, 365]. The calibration panel's
+    own lookback is fixed at CALIBRATION_MAX_HOURS (~10 days, HA's recorder
+    retention ceiling) regardless of `days`, since it reads live from HA
+    rather than the persisted store.
+    """
+    from app import bess_controller
+
+    days = max(1, min(365, days))
+
+    today_reduction, today_shift = compute_todays_nibe_estimates(bess_controller)
+
+    history_records = bess_controller.nibe_savings_store.load_recent(days)
+
+    calibration_inputs = _fetch_calibration_hourly_inputs(
+        bess_controller, CALIBRATION_MAX_HOURS
+    )
+    calibration: CalibrationResult | None = None
+    if calibration_inputs:
+        calibration = compare_calibration(
+            calibration_inputs,
+            heat_loss_coefficient_kw_per_c=today_reduction.heat_loss_coefficient_kw_per_c,
+            assumed_cop=today_reduction.assumed_cop,
+        )
+
+    tips = generate_tips(history_records, calibration)
+
+    return {
+        "today": {
+            "totalSavingsKr": today_reduction.total_savings_kr,
+            "totalAvoidedKwh": today_reduction.total_avoided_kwh,
+            "activeHours": today_reduction.active_hours,
+            "totalShiftedValueKr": today_shift.total_shifted_value_kr,
+            "totalShiftedKwh": today_shift.total_shifted_kwh,
+            "boostActiveHours": today_shift.active_hours,
+            "heatLossCoefficientKwPerC": today_reduction.heat_loss_coefficient_kw_per_c,
+            "assumedCop": today_reduction.assumed_cop,
+        },
+        "history": [_daily_record_payload(r) for r in history_records],
+        "calibration": (
+            {
+                "buckets": [
+                    {
+                        "hourOfDay": b.hour_of_day,
+                        "baselineSamples": b.baseline_samples,
+                        "baselineAvgKwh": b.baseline_avg_kwh,
+                        "activeSamples": b.active_samples,
+                        "activeAvgKwh": b.active_avg_kwh,
+                        "observedAvoidedKwh": b.observed_avoided_kwh,
+                        "modelAvoidedKwh": b.model_avoided_kwh,
+                    }
+                    for b in calibration.buckets
+                ],
+                "totalObservedAvoidedKwh": calibration.total_observed_avoided_kwh,
+                "totalModelAvoidedKwh": calibration.total_model_avoided_kwh,
+                "qualifyingHourCount": calibration.qualifying_hour_count,
+                "minBaselineSamples": calibration.min_baseline_samples,
+                "minActiveSamples": calibration.min_active_samples,
+            }
+            if calibration is not None
+            else None
+        ),
+        "tips": [{"text": tip.text, "category": tip.category} for tip in tips],
     }
 
 

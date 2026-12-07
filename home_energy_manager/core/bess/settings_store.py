@@ -764,6 +764,20 @@ class SettingsStore:
                 "dhw_boost_start_temp_c": 50.0,
                 "dhw_boost_stop_temp_c": 55.0,
                 "dhw_boost_max_el_add_power_kw": 0.1,
+                # Fas 8 (2026-12-07) — ELEVENTH LEVER: predictive DHW
+                # pre-heat from a learned weekday/hour draw pattern. See
+                # core/nibe/decision.py's ELEVENTH LEVER section and
+                # core/nibe/dhw_draw_pattern.py's module docstring. Off by
+                # default and requires dhw_price_control_enabled (enforced
+                # in backend/api.py, same pattern as dhw_boost_enabled
+                # above) — installing this code changes nothing until
+                # explicitly turned on in Settings. The draw-pattern grid
+                # itself keeps learning in the background regardless of
+                # this flag (see backend/app.py's _poll_nibe), so there may
+                # already be useful history by the time it's turned on.
+                "dhw_predictive_preheat_enabled": False,
+                "dhw_predictive_preheat_window_hours": 3.0,
+                "dhw_draw_min_drop_c": 3.0,
             },
         }
 
@@ -1175,6 +1189,17 @@ class SettingsStore:
                 "dhw_boost_start_temp_c": 50.0,
                 "dhw_boost_stop_temp_c": 55.0,
                 "dhw_boost_max_el_add_power_kw": 0.1,
+                # 2026-12-07 — see this section's top-level default dict
+                # above for the full story. Off/inert on backfill, same
+                # no-behavior-change convention — dhw_predictive_preheat_enabled
+                # stays False, so an existing install's dhw_boost_enabled/
+                # dhw_price_control_enabled (if already on) keep working
+                # exactly as before. The draw-pattern grid itself (a
+                # separate JSON file, not a setting) starts learning from
+                # this upgrade regardless — see core/nibe/dhw_draw_pattern.py.
+                "dhw_predictive_preheat_enabled": False,
+                "dhw_predictive_preheat_window_hours": 3.0,
+                "dhw_draw_min_drop_c": 3.0,
             }
             for key, default_value in nibe_defaults.items():
                 if key not in nibe_section:

@@ -50,4 +50,7 @@ declare module 'lucide-react' {
   // ProAppShell.tsx's "byt till klassiskt" button.
   export const LayoutDashboard: FC<IconProps>;
   export const LayoutGrid: FC<IconProps>;
+  // Nibe savings/advisor view (Fas 9, 2026-12-07): NibeSavingsAdvisorCard's
+  // "Observationer" tips section.
+  export const Lightbulb: FC<IconProps>;
 }

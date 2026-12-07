@@ -2,6 +2,7 @@ import NibeLiveCard from '../components/NibeLiveCard';
 import NibeHistoryCharts from '../components/NibeHistoryCharts';
 import NibeControls from '../components/NibeControls';
 import NibeSavingsCard from '../components/NibeSavingsCard';
+import NibeSavingsAdvisorCard from '../components/NibeSavingsAdvisorCard';
 
 // Dedicated Nibe page (2026-09-28), built at Håkan's explicit request:
 // "vad som sker för sekunden" — real-time operating data, which the
@@ -40,6 +41,13 @@ export default function NibeDriftPage() {
           Kostnadsbesparing
         </h2>
         <NibeSavingsCard />
+      </div>
+
+      <div>
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-4">
+          Besparing & rådgivning
+        </h2>
+        <NibeSavingsAdvisorCard />
       </div>
 
       <div>

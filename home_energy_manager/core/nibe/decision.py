@@ -580,6 +580,70 @@ TENTH LEVER — DHW TEMPERATURE BOOST TOWARD ~55°C, ON TOP OF PRICE CONTROL
     Any gate that blocks a boost also restores the band to stock if (and
     only if) it's currently found at this lever's own residue — same
     "don't write Modbus every idle cycle" economy as the disabled branch.
+
+ELEVENTH LEVER — PREDICTIVE DHW PRE-HEAT FROM A LEARNED DRAW PATTERN
+    (Fas 8, 2026-12-07)
+    Ported from a competitive scan of fpow1/nibepilot (Håkan's own
+    comparison request, 2026-12-05): its "VV-AI" feature learns a 168-hour
+    (weekday x hour) hot-water draw profile and pre-heats toward the
+    cheapest remaining price window before a predicted draw, rather than
+    reacting to today's price percentile alone. That is a real gap in
+    decide_dhw_price_control() above: on a day where prices are flat or
+    uniformly high, its cheap/expensive percentile thresholds may never
+    trip even though there is still a locally cheaper hour right before
+    the household's actual morning shower.
+
+    This lever is deliberately narrow and only ever engages in the one
+    gap decide_dhw_price_control() leaves open: its own
+    "held_economy_deadband" status — price isn't cheap enough to trigger
+    Normal on its own, isn't expensive enough to force Economy via the
+    explicit safety branch either, so it's just holding at Economy by
+    default. In every other status (forced safety overrides, the
+    voluntary cheap-price branch, the expensive-price branch, or the
+    Normal deadband hold) this lever treats itself as not applicable,
+    deferring entirely to whatever price control (and, above it, the
+    TENTH LEVER) already decided — it never second-guesses an explicit
+    decision, only fills the specific silence around it.
+
+    THE DRAW PREDICTION comes from core.nibe.dhw_draw_pattern — a small
+    persistent weekday/hour grid, NOT Home Assistant's own ~10-day
+    recorder (core/nibe/history.py's own docstring notes that's nowhere
+    near enough history for a same-weekday pattern to mean anything). See
+    that module's own docstring for the full learning design. The
+    practical consequence: this lever is a provable no-op
+    (status="no_prediction") for roughly the first three weeks after
+    being turned on, however the deadband falls — there simply isn't
+    enough same-weekday evidence yet, and burden of proof means it waits
+    rather than guesses.
+
+    WHY A SINGLE "CHEAPEST REMAINING HOUR" RATHER THAN NIBEPILOT'S "TWO
+    CHEAPEST HOURS": simpler and strictly more conservative — it can only
+    ever engage once per predicted draw (the first period that proves
+    itself the cheapest remaining one), rather than needing to track and
+    revise a prior "pick" if later periods turn out cheaper still.
+    preheat_window_hours (default 3h) bounds how far ahead this lever
+    will even look — a draw predicted further out than that is left to
+    decide_dhw_price_control()'s own ordinary cheap-price branch, which
+    already handles far-ahead pre-heating perfectly well; this lever only
+    needs to cover the narrower case that branch's day-wide percentile
+    can miss.
+
+    GATING, most restrictive first:
+      1. enabled=False: pure no-op.
+      2. the TENTH LEVER already boosting to Luxury this cycle
+         (boost_comfort_mode == "luxury"): nothing left to do — Luxury is
+         already hotter than this lever would ever ask for.
+      3. price_control_status != "held_economy_deadband": not applicable
+         — see above.
+      4. no confident draw prediction for later today, or the predicted
+         draw is further away than preheat_window_hours: wait.
+      5. missing current price or forward price window: burden of proof,
+         never guesses this is the cheapest hour without the data to
+         prove it.
+      6. otherwise: pre-heat to Normal only if the current price is at or
+         below every price in the window between now and the predicted
+         draw (i.e. this cycle genuinely is the cheapest remaining
+         moment) — else wait for a cheaper one still inside the window.
 """
 
 from dataclasses import dataclass
@@ -1657,5 +1721,163 @@ def decide_dhw_boost(
             "price control already confirmed cheap price this cycle "
             f"(normal_cheap_price) — boosting DHW toward "
             f"{boost_stop_temp_c:.1f}°C"
+        ),
+    )
+
+
+# ELEVENTH LEVER (2026-12-07) — see module docstring's ELEVENTH LEVER
+# section. Quarter-hour periods, matching every other price-window
+# convention in this module (THIRD LEVER's upcoming_prices_ore_per_kwh).
+PERIODS_PER_HOUR = 4
+DEFAULT_PREHEAT_WINDOW_HOURS = 3.0
+
+
+@dataclass(frozen=True)
+class DhwPredictivePreheatDecision:
+    """Whether the ELEVENTH LEVER (module docstring) should pre-heat DHW
+    to Normal this cycle, layered into the one gap
+    decide_dhw_price_control() leaves open (its own
+    "held_economy_deadband" status).
+
+    status: "disabled" | "deferred_to_boost_lever" | "not_applicable" |
+        "no_prediction" | "too_early" | "no_price_data" |
+        "waiting_for_cheaper_hour" | "preheating_cheapest_remaining_hour"
+    comfort_mode: "normal" only while actively pre-heating, else None —
+        the caller must leave select.hot_water_comfort_mode_47041 to
+        whatever decide_dhw_price_control() (and, above it, the TENTH
+        LEVER) already decided this cycle in every None case; this lever
+        never owns that register on its own, same contract as the TENTH
+        LEVER's comfort_mode field.
+    """
+
+    status: str
+    comfort_mode: str | None
+    reason: str
+
+
+def decide_dhw_predictive_preheat(
+    *,
+    enabled: bool,
+    price_control_status: str,
+    boost_comfort_mode: str | None,
+    draw_predicted: bool,
+    hours_until_draw: float | None,
+    draw_confidence: float,
+    spot_price_ore_per_kwh: float | None,
+    upcoming_prices_ore_per_kwh: list[float] | None,
+    preheat_window_hours: float = DEFAULT_PREHEAT_WINDOW_HOURS,
+) -> DhwPredictivePreheatDecision:
+    """Pure decision for the ELEVENTH LEVER — see module docstring's
+    ELEVENTH LEVER section for the full design and gating order.
+
+    draw_predicted/hours_until_draw/draw_confidence: the caller's own
+    flattened view of core.nibe.dhw_draw_pattern.predict_next_draw_hour()
+    for the current weekday/hour (hours_until_draw computed by the
+    caller from "now" to the predicted hour, clamped to >= 0.0) — passed
+    as plain primitives rather than that module's own DrawPrediction
+    dataclass so this module keeps its existing zero-cross-module-
+    dependency shape (see _percentile's own docstring for the same
+    reasoning elsewhere in this file).
+
+    upcoming_prices_ore_per_kwh: the same forward price window
+    decide_heating_boost()'s THIRD LEVER already consumes (quarter-hour
+    periods starting just AFTER the current one — spot_price_ore_per_kwh
+    is the separate, current-period price, not included in this list).
+    Sliced to the periods between now and the predicted draw; if the
+    caller's own lookahead horizon is shorter than preheat_window_hours,
+    the slice is simply shorter than the full window — never wrong,
+    just conservatively less likely to find a cheapest-hour match (same
+    burden-of-proof shape as everywhere else in this module).
+    """
+    if not enabled:
+        return DhwPredictivePreheatDecision(
+            status="disabled",
+            comfort_mode=None,
+            reason="DHW predictive pre-heat is off",
+        )
+
+    if boost_comfort_mode == "luxury":
+        return DhwPredictivePreheatDecision(
+            status="deferred_to_boost_lever",
+            comfort_mode=None,
+            reason=(
+                "TENTH LEVER already boosting DHW to Luxury this cycle — "
+                "already hotter than this lever would ask for"
+            ),
+        )
+
+    if price_control_status != "held_economy_deadband":
+        return DhwPredictivePreheatDecision(
+            status="not_applicable",
+            comfort_mode=None,
+            reason=(
+                "only engages while price control is holding Economy in "
+                f"its deadband (status={price_control_status!r})"
+            ),
+        )
+
+    if not draw_predicted or hours_until_draw is None:
+        return DhwPredictivePreheatDecision(
+            status="no_prediction",
+            comfort_mode=None,
+            reason=(
+                "no confident learned draw prediction for later today "
+                "(not enough history yet, or no reliable draw hour "
+                "remains today)"
+            ),
+        )
+
+    if hours_until_draw > preheat_window_hours:
+        return DhwPredictivePreheatDecision(
+            status="too_early",
+            comfort_mode=None,
+            reason=(
+                f"predicted draw is {hours_until_draw:.1f}h away (> "
+                f"{preheat_window_hours:.1f}h window) — leaving it to "
+                "price control's own cheap-price branch for now"
+            ),
+        )
+
+    if spot_price_ore_per_kwh is None or not upcoming_prices_ore_per_kwh:
+        return DhwPredictivePreheatDecision(
+            status="no_price_data",
+            comfort_mode=None,
+            reason=(
+                "missing current price or forward price window — can't "
+                "prove this is the cheapest remaining hour before the "
+                "predicted draw"
+            ),
+        )
+
+    periods_until_draw = max(1, round(hours_until_draw * PERIODS_PER_HOUR))
+    window_prices = upcoming_prices_ore_per_kwh[:periods_until_draw]
+    if not window_prices:
+        return DhwPredictivePreheatDecision(
+            status="no_price_data",
+            comfort_mode=None,
+            reason="forward price window is empty",
+        )
+
+    cheapest_remaining = min(window_prices)
+    if spot_price_ore_per_kwh > cheapest_remaining:
+        return DhwPredictivePreheatDecision(
+            status="waiting_for_cheaper_hour",
+            comfort_mode=None,
+            reason=(
+                f"current price {spot_price_ore_per_kwh:.1f} öre is not "
+                f"the cheapest remaining hour ({cheapest_remaining:.1f} "
+                f"öre) before the predicted draw in "
+                f"{hours_until_draw:.1f}h — waiting"
+            ),
+        )
+
+    return DhwPredictivePreheatDecision(
+        status="preheating_cheapest_remaining_hour",
+        comfort_mode="normal",
+        reason=(
+            f"draw predicted in {hours_until_draw:.1f}h (confidence "
+            f"{draw_confidence:.0%}) and current price "
+            f"{spot_price_ore_per_kwh:.1f} öre is the cheapest remaining "
+            "hour before it — pre-heating to Normal"
         ),
     )

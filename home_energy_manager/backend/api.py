@@ -771,6 +771,28 @@ async def patch_settings(updates: dict):
                             ),
                         )
 
+                # dhw_predictive_preheat_enabled requires
+                # dhw_price_control_enabled too (the ELEVENTH LEVER only
+                # ever engages during decide_dhw_price_control()'s own
+                # "held_economy_deadband" status — see backend/app.py's
+                # _poll_nibe and core/nibe/decision.py's ELEVENTH LEVER
+                # section). Same narrow-check shape as dhw_boost_enabled
+                # above: only fires when THIS request explicitly turns it
+                # ON.
+                if snake_data.get("dhw_predictive_preheat_enabled") is True:
+                    effective_price_control_for_preheat = snake_data.get(
+                        "dhw_price_control_enabled",
+                        current_nibe.get("dhw_price_control_enabled", False),
+                    )
+                    if not effective_price_control_for_preheat:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=(
+                                "nibe.dhw_predictive_preheat_enabled requires "
+                                "nibe.dhw_price_control_enabled to be on first"
+                            ),
+                        )
+
             if store_key == "ev_scheduler":
                 floor_cap = snake_data.get("floor_soc_cap_percent")
                 if floor_cap is not None and (

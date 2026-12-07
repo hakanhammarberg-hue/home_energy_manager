@@ -9,7 +9,7 @@ import time
 import traceback
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import log_config as _  # noqa: F401
 import requests
@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from governor_api import router as governor_router
 from hardware_api import router as hardware_router
 from loguru import logger
+from nibe_api import compute_todays_nibe_estimates
 from nibe_api import router as nibe_router
 from perific_api import router as perific_router
 
@@ -48,6 +49,13 @@ from core.nibe.controller import (
     DHW_COMFORT_MODE_NORMAL,
     NibeController,
 )
+from core.nibe.dhw_draw_pattern import (
+    DEFAULT_MIN_DRAW_DROP_C,
+    predict_next_draw_hour,
+    update_draw_pattern,
+)
+from core.nibe.dhw_draw_pattern_store import DhwDrawPatternStore
+from core.nibe.savings_store import DailyNibeSavingsRecord, NibeSavingsStore
 from core.perific.reader import PerificReader
 from core.zaptec import scheduler as ev_scheduler
 from core.zaptec.controller import ZaptecController
@@ -426,6 +434,44 @@ class BESSController:
         self.nibe_heat_offset_last_applied_c: int | None = None
         self.nibe_heat_offset_last_changed_monotonic: float | None = None
         self.nibe_dhw_last_non_economy_monotonic: float | None = None
+
+        # ELEVENTH LEVER (Fas 8, 2026-12-07) — predictive DHW pre-heat from
+        # a learned weekday/hour draw pattern. See core/nibe/
+        # dhw_draw_pattern.py's module docstring for the full design.
+        # nibe_dhw_draw_pattern_store/grid are NOT reset on nibe.enabled
+        # going False the way the fields above are — the learned grid is
+        # the household's actual routine, independent of whether this
+        # add-on is currently acting on it, so disabling the lever must
+        # not throw away weeks of accumulated evidence.
+        self.nibe_dhw_draw_pattern_store = DhwDrawPatternStore()
+        self.nibe_dhw_draw_pattern_grid = self.nibe_dhw_draw_pattern_store.load()
+        # "hour key" (e.g. "2026-12-07T07") for the last real hour this
+        # add-on has already recorded an observation for — guards against
+        # recording the same hour twice across this method's 30s ticks.
+        # None on every process start, including a restart mid-hour: the
+        # partial hour already in progress is simply skipped once rather
+        # than double-counted, a cheap, harmless cost paid at most once per
+        # restart.
+        self.nibe_dhw_draw_pattern_last_processed_hour_key: str | None = None
+        # The tank temperature reading at the start of the hour currently
+        # being tracked, to diff against at the next hour boundary. None
+        # until the first hour boundary this process has observed.
+        self.nibe_dhw_draw_pattern_hour_start_temp_c: float | None = None
+        self.nibe_dhw_predictive_preheat_last_decision: (
+            nibe_decision.DhwPredictivePreheatDecision | None
+        ) = None
+
+        # Savings/advisor view (Fas 9, 2026-12-07) — see core/nibe/
+        # savings_store.py's module docstring for why this is a persisted,
+        # incrementally-growing store (same "~10 day HA recorder is too
+        # short, start accumulating now" reasoning as the DHW draw-pattern
+        # store above) rather than something reconstructed on demand.
+        # Deliberately NOT reset when nibe.enabled goes False, same as the
+        # draw-pattern grid above — the persisted history is real past data,
+        # worth keeping regardless of whether the add-on is currently acting
+        # on it.
+        self.nibe_savings_store = NibeSavingsStore()
+        self.nibe_savings_last_processed_hour_key: str | None = None
 
         # Dashboard diagnostics addition (2026-09-03): two independent,
         # always-on, read-only stats — see _poll_diagnostics for why they're
@@ -1589,6 +1635,139 @@ class BESSController:
             # guards.
             self.nibe_controller.set_dhw_comfort_mode(DHW_COMFORT_MODE_LUXURY)
         logger.info("nibe dhw boost: %s", boost_decision.reason)
+
+        # ELEVENTH LEVER (Fas 8, 2026-12-07) — predictive DHW pre-heat from
+        # a learned weekday/hour draw pattern. See core/nibe/
+        # dhw_draw_pattern.py's and nibe_decision's own module docstrings
+        # (ELEVENTH LEVER sections) for the full design.
+        #
+        # Learning step: record one observation per real hour boundary
+        # crossed, from the tank-temperature reading already fetched above
+        # (dhw_tank_temp_c). Deliberately NOT gated on
+        # dhw_predictive_preheat_enabled or dhw_price_control_enabled — the
+        # household's actual draw habit is worth learning regardless of
+        # which DHW lever currently owns the comfort-mode register, so the
+        # grid keeps accumulating evidence in the background even while
+        # this specific lever stays off, exactly so there's already weeks
+        # of history by the time it's turned on.
+        now_local = time_utils.now()
+        current_hour_key = now_local.strftime("%Y-%m-%dT%H")
+        if (
+            dhw_tank_temp_c is not None
+            and self.nibe_dhw_draw_pattern_last_processed_hour_key
+            != current_hour_key
+        ):
+            if (
+                self.nibe_dhw_draw_pattern_last_processed_hour_key is not None
+                and self.nibe_dhw_draw_pattern_hour_start_temp_c is not None
+            ):
+                # The hour being closed out is the PREVIOUS one — weekday/
+                # hour must describe when the draw (or non-draw) actually
+                # happened, not the hour that just started.
+                previous_hour_dt = now_local - timedelta(hours=1)
+                drop_c = (
+                    self.nibe_dhw_draw_pattern_hour_start_temp_c - dhw_tank_temp_c
+                )
+                draw_detected = drop_c >= nibe_settings.get(
+                    "dhw_draw_min_drop_c", DEFAULT_MIN_DRAW_DROP_C
+                )
+                self.nibe_dhw_draw_pattern_grid = update_draw_pattern(
+                    self.nibe_dhw_draw_pattern_grid,
+                    weekday=previous_hour_dt.weekday(),
+                    hour=previous_hour_dt.hour,
+                    draw_detected=draw_detected,
+                )
+                self.nibe_dhw_draw_pattern_store.save(
+                    self.nibe_dhw_draw_pattern_grid
+                )
+            # First tick ever (last_processed_hour_key is still None): no
+            # prior hour to diff against, so just start tracking from here
+            # — one hour's worth of missed evidence, harmless and paid at
+            # most once per process start.
+            self.nibe_dhw_draw_pattern_last_processed_hour_key = current_hour_key
+            self.nibe_dhw_draw_pattern_hour_start_temp_c = dhw_tank_temp_c
+
+        prediction = predict_next_draw_hour(
+            self.nibe_dhw_draw_pattern_grid,
+            weekday=now_local.weekday(),
+            start_hour=now_local.hour,
+        )
+        hours_until_draw = None
+        if prediction.predicted and prediction.hour is not None:
+            draw_dt = now_local.replace(
+                hour=prediction.hour, minute=0, second=0, microsecond=0
+            )
+            hours_until_draw = max(0.0, (draw_dt - now_local).total_seconds() / 3600.0)
+
+        predictive_decision = nibe_decision.decide_dhw_predictive_preheat(
+            enabled=nibe_settings.get("dhw_predictive_preheat_enabled", False),
+            price_control_status=(
+                dhw_decision.status if dhw_price_control_enabled else "disabled"
+            ),
+            boost_comfort_mode=boost_decision.comfort_mode,
+            draw_predicted=prediction.predicted,
+            hours_until_draw=hours_until_draw,
+            draw_confidence=prediction.confidence,
+            spot_price_ore_per_kwh=spot_price_ore,
+            upcoming_prices_ore_per_kwh=upcoming_prices_ore,
+            preheat_window_hours=nibe_settings.get(
+                "dhw_predictive_preheat_window_hours",
+                nibe_decision.DEFAULT_PREHEAT_WINDOW_HOURS,
+            ),
+        )
+        self.nibe_dhw_predictive_preheat_last_decision = predictive_decision
+        if predictive_decision.comfort_mode == "normal":
+            # Overrides the NINTH LEVER's held-Economy write for this cycle
+            # only — decide_dhw_predictive_preheat() only ever returns
+            # "normal" when price_control_status was proven
+            # "held_economy_deadband" and the TENTH LEVER wasn't already
+            # boosting to Luxury, so this never fights a safety override or
+            # an already-hotter Luxury boost.
+            self.nibe_controller.set_dhw_comfort_mode(DHW_COMFORT_MODE_NORMAL)
+        logger.info(
+            "nibe dhw predictive pre-heat: %s", predictive_decision.reason
+        )
+
+        # Savings/advisor view (Fas 9, 2026-12-07): recompute and persist
+        # today-so-far's savings/shift totals once per real hour boundary —
+        # same current_hour_key already computed above for the DHW
+        # draw-pattern learner, reused here rather than a second clock read.
+        # Hourly (not every 30s tick) is deliberate: this estimate only
+        # changes once an hour at most (same reasoning useNibeSavings.ts's
+        # own 5-minute poll cadence documents), and each recompute re-fetches
+        # HA's history endpoint, so there's no reason to pay that cost more
+        # than ~24 times a day. Persisting every hour (rather than once at
+        # midnight) is what makes today's file a self-correcting running
+        # total — see NibeSavingsStore's own docstring for why the LAST
+        # write before a midnight rollover ends up standing as that day's
+        # final record once a new day's file starts superseding it.
+        if self.nibe_savings_last_processed_hour_key != current_hour_key:
+            try:
+                reduction_estimate, shift_estimate = compute_todays_nibe_estimates(
+                    self
+                )
+                self.nibe_savings_store.save_day(
+                    DailyNibeSavingsRecord(
+                        date=now_local.date().isoformat(),
+                        total_savings_kr=reduction_estimate.total_savings_kr,
+                        total_avoided_kwh=reduction_estimate.total_avoided_kwh,
+                        active_hours=reduction_estimate.active_hours,
+                        total_shifted_value_kr=shift_estimate.total_shifted_value_kr,
+                        total_shifted_kwh=shift_estimate.total_shifted_kwh,
+                        boost_active_hours=shift_estimate.active_hours,
+                        heat_loss_coefficient_kw_per_c=(
+                            reduction_estimate.heat_loss_coefficient_kw_per_c
+                        ),
+                        assumed_cop=reduction_estimate.assumed_cop,
+                    )
+                )
+            except Exception as e:
+                # Never let a savings-persistence hiccup take down the rest
+                # of this poll cycle's real pump control — same "log and
+                # move on" stance as every other best-effort read in this
+                # method.
+                logger.warning("nibe savings rollover failed: %s", e)
+            self.nibe_savings_last_processed_hour_key = current_hour_key
 
         if heating_decision.status in ("no_data", "watchdog_reset"):
             logger.warning("nibe heating: %s", heating_decision.reason)
