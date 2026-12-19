@@ -42,6 +42,7 @@ from core.bess.exceptions import PriceDataUnavailableError
 from core.bess.ha_api_controller import HomeAssistantAPIController
 from core.bess.settings_store import SettingsStore
 from core.governor import peak_governor
+from core.monitoring import staleness_watchdog
 from core.nibe import decision as nibe_decision
 from core.nibe.controller import (
     DHW_COMFORT_MODE_ECONOMY,
@@ -65,6 +66,44 @@ from core.zaptec.controller import ZaptecController
 # one entity this app needs is a constant here rather than something read
 # from SettingsStore. Confirmed live against Håkan's HA instance 2026-08-29.
 PERIFIC_POWER_TOTAL_ENTITY = "sensor.perific_one_perific_perific_one_power_total"
+
+# Fas 11 (2026-12-19): independent copy of core/nibe/live.py's own
+# COMPR_POWER_ENTITY, for the staleness watchdog below — same "two read
+# paths, two independent copies" precedent NIBE_INDOOR_TEMP_ENTITY/
+# NIBE_DHW_TANK_TEMP_ENTITY already set further down this file, rather than
+# importing core.nibe.live for one constant.
+NIBE_COMPR_POWER_ENTITY = "sensor.compr_in_power_43141"
+
+# Fas 11 (2026-12-19): default watch list for the staleness watchdog — see
+# core/monitoring/staleness_watchdog.py's own module docstring for the
+# seven-week Perific cloud outage that motivated this (the entity kept
+# reporting a bit-for-bit frozen reading without ever going
+# "unavailable", so nothing else in this app or in HA's own availability
+# model would have caught it). Deliberately a short, conservative starting
+# list rather than every sensor this app reads — more can be added here as
+# other silent-staleness incidents are found, same "flag the gap, extend
+# later" precedent as every other known-incomplete list in this app (e.g.
+# core/governor/peak_governor.py's own watchdog-gap discussion).
+#
+# Perific's household power has no legitimate "stuck at exactly zero for
+# hours" state (a home never draws literally 0W for hours), so it is
+# never zero-exempted. Nibe's compressor power sits at 0.0kW for long,
+# perfectly normal stretches whenever there's no heat demand — that one IS
+# zero-exempted (ignore_when_zero=True), so an idle compressor is never
+# mistaken for a frozen data feed.
+STALENESS_WATCHED_SENSORS = [
+    staleness_watchdog.WatchedSensor(
+        entity_id=PERIFIC_POWER_TOTAL_ENTITY,
+        label="Perific — hushållets eleffekt",
+        max_staleness_hours=4.0,
+    ),
+    staleness_watchdog.WatchedSensor(
+        entity_id=NIBE_COMPR_POWER_ENTITY,
+        label="Nibe F750 — kompressoreffekt",
+        max_staleness_hours=4.0,
+        ignore_when_zero=True,
+    ),
+]
 
 # Fas 3a: same stopgap as Perific above — no Zaptec settings tab yet, so
 # these are constants. Confirmed live against Håkan's HA instance 2026-08-29;
@@ -783,6 +822,42 @@ class BESSController:
             return None
         return value
 
+    def _read_raw_entity_state_and_changed(
+        self, entity_id: str
+    ) -> tuple[str, datetime] | None:
+        """Like _read_raw_entity_state(), but also returns the timestamp
+        Home Assistant itself last recorded a genuine value change for
+        this entity — added Fas 11 (2026-12-19) for the staleness watchdog
+        (core/monitoring/staleness_watchdog.py), which cares about WHEN a
+        value last actually changed, not just what it currently reads.
+
+        Mirrors core/nibe/controller.py's own
+        _get_raw_state_with_changed_age() parsing exactly (same
+        last_changed-falls-back-to-last_updated handling and ISO-parse),
+        kept as an independent copy here rather than reaching into
+        NibeController's internals for an unrelated entity — same "two
+        read paths, two independent copies" precedent this file already
+        follows for its own Nibe entity constants.
+        """
+        try:
+            raw = self.ha_controller.get_entity_state_raw(entity_id)
+        except requests.RequestException as e:
+            logger.warning("Could not read %s: %s", entity_id, e)
+            return None
+        if raw is None:
+            return None
+        state = raw.get("state")
+        if state in ("unavailable", "unknown", None):
+            return None
+        ts_raw = raw.get("last_changed") or raw.get("last_updated")
+        if not ts_raw:
+            return None
+        try:
+            changed_at = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return state, changed_at
+
     @staticmethod
     def _to_float(raw: str | None) -> float | None:
         """Same defensive parse as ZaptecController._to_float — a state
@@ -848,11 +923,14 @@ class BESSController:
             self._poll_peak_governor()
             return
 
-        discharge_power_w = self.ha_controller.get_battery_discharge_power()
-        battery_discharging = (
-            None if discharge_power_w is None else discharge_power_w > 0
-        )
-
+        # Fas 10 (2026-12-19): no longer reads battery discharge state here
+        # at all — core.zaptec.scheduler.decide() stopped taking it as of
+        # this phase (see that module's own docstring for why the old
+        # "never battery -> EV" hard block was removed rather than kept
+        # dormant). The battery now does its own thing independently; the
+        # EV draws whatever headroom _poll_peak_governor() finds at
+        # Perific below, same as it already did for every other allowed
+        # charging session.
         export_power_w = self.ha_controller.get_export_power()
         solar_surplus_kw = None if export_power_w is None else export_power_w / 1000.0
 
@@ -863,7 +941,6 @@ class BESSController:
             plug_connected=plug_connected,
             was_plug_connected=self._ev_scheduler_last_plug_connected,
             override_requested=ev_settings.get("override_requested", False),
-            battery_discharging=battery_discharging,
             solar_surplus_kw=solar_surplus_kw,
             spot_price_ore_per_kwh=spot_price_ore,
             today_prices_ore_per_kwh=today_prices_ore,
@@ -1860,6 +1937,83 @@ class BESSController:
         """
         self.system.poll_battery_health()
 
+    def _poll_staleness_watchdog(self) -> None:
+        """Fas 11 (2026-12-19): slow-cadence cross-system staleness check
+        — see core/monitoring/staleness_watchdog.py's own module docstring
+        for the seven-week Perific cloud outage that motivated this and
+        the burden-of-proof design (never alarm on a sensor this app
+        simply couldn't read this cycle, only on a CONFIRMED frozen value
+        older than its threshold).
+
+        Runs every 5 minutes (CronTrigger, same cadence as
+        refresh_health_check above) rather than on the 30s cadence the
+        hardware-control poll jobs use — staleness thresholds here are
+        measured in hours, so nothing is lost by checking this much less
+        often, and it avoids adding extra HA round-trips to every 30s tick
+        for a check that can never usefully fire more than once an hour
+        anyway.
+
+        Always runs, independent of every per-feature settings.enabled
+        flag — same "never gates on a settings.enabled flag" contract
+        _poll_diagnostics already follows for its own two always-on stats:
+        a frozen sensor is worth knowing about whether or not the feature
+        that happens to consume it is currently turned on.
+
+        Reuses BatterySystemManager's existing RuntimeFailureTracker (via
+        its record_runtime_failure_once/dismiss_runtime_failure_category
+        passthroughs) rather than a new notification channel — the
+        dashboard's existing failures banner already renders whatever
+        category this records, no new API endpoint or frontend component
+        needed.
+        """
+        now = time_utils.now()
+        samples: dict[str, staleness_watchdog.SensorSample] = {}
+        for sensor in STALENESS_WATCHED_SENSORS:
+            result = self._read_raw_entity_state_and_changed(sensor.entity_id)
+            if result is None:
+                continue
+            state, changed_at = result
+            samples[sensor.entity_id] = staleness_watchdog.SensorSample(
+                entity_id=sensor.entity_id, state=state, last_changed=changed_at
+            )
+
+        watchdog_result = staleness_watchdog.check_staleness(
+            watched=STALENESS_WATCHED_SENSORS, samples=samples, now=now
+        )
+
+        for finding in watchdog_result.findings:
+            age_desc = (
+                f"{finding.stale_hours:.0f} timmar"
+                if finding.stale_hours < 48
+                else f"{finding.stale_hours / 24:.1f} dygn"
+            )
+            logger.warning(
+                "Staleness watchdog: %s has been frozen at %s for %s "
+                "(threshold %.0fh)",
+                finding.entity_id,
+                finding.state,
+                age_desc,
+                finding.threshold_hours,
+            )
+            self.system.record_runtime_failure_once(
+                category=f"staleness_{finding.entity_id}",
+                operation=f"{finding.label} verkar ha fastnat",
+                error=Exception(
+                    f"{finding.label} har visat samma värde ({finding.state}) "
+                    f"i {age_desc} — tröskelvärdet är "
+                    f"{finding.threshold_hours:.0f} timmar. Kontrollera om "
+                    "datakällan tappat kontakten."
+                ),
+                context={
+                    "entity_id": finding.entity_id,
+                    "stale_hours": finding.stale_hours,
+                    "state": finding.state,
+                },
+            )
+
+        for entity_id in watchdog_result.ok_entity_ids:
+            self.system.dismiss_runtime_failure_category(f"staleness_{entity_id}")
+
     def _load_options(self):
         """Load InfluxDB options from /data/options.json.
 
@@ -2117,6 +2271,19 @@ class BESSController:
             IntervalTrigger(seconds=30),
             id="battery_health_poll",
             misfire_grace_time=30,
+        )
+
+        # Fas 11 (2026-12-19): cross-system staleness watchdog — see
+        # _poll_staleness_watchdog's own docstring for why this runs every
+        # 5 minutes (CronTrigger, same cadence as refresh_health_check
+        # above) rather than on the 30s cadence every other poll job here
+        # uses. Always runs, independent of every per-feature settings
+        # toggle — see that method's docstring.
+        self.scheduler.add_job(
+            self._poll_staleness_watchdog,
+            CronTrigger(minute="*/5"),
+            id="staleness_watchdog_poll",
+            misfire_grace_time=60,
         )
 
         # Give BSM access to the scheduler for one-shot retry jobs

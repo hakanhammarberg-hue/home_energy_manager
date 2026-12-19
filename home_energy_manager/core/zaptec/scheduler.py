@@ -62,9 +62,40 @@ THE RULES THIS ENCODES THAT ARE UNCHANGED SINCE FAS 5A
       Checked BEFORE the tier logic now (it used to live inside the
       above-cap branch only, since Fas 5a had just the one cap) — an
       override means "ignore every tier", not "ignore tier 3 specifically".
-    - Never battery -> EV: if the home battery is discharging right now, EV
-      charging is blocked outright, regardless of price, solar, or tier.
-      Hard block, checked first — see _decide_plugged_in below.
+
+FAS 10 REVISION (2026-12-19) — THE "NEVER BATTERY -> EV" HARD BLOCK IS GONE
+    Removed, not kept as a dormant parameter — `battery_discharging` is no
+    longer part of this function's signature at all, same "gone, not a
+    dormant alias" treatment Fas 5d already gave `soc_cap_percent` above.
+
+    The hard block existed from Fas 5a through Fas 9: whenever the home
+    battery was discharging at all (even 1W), EV charging was refused
+    outright regardless of price, solar, or SOC tier. Håkan questioned it
+    directly (2026-12-19) after noticing the EV effectively never charged,
+    since the battery discharges to cover baseline household load very
+    often. Investigating the rest of this app's architecture showed the
+    block was solving a problem that doesn't exist here:
+
+    - Fuse safety was never this function's job to begin with —
+      core.governor.peak_governor.decide() already throttles/pauses
+      Zaptec's current in real time against `current_kw`, which is read
+      from PerificReader — the household's utility-meter-level NET power
+      draw, already netted against whatever the battery is contributing.
+      A battery covering 2kW of a 3kW load already shows up as ~1kW at
+      Perific, so peak_governor already "knows" the battery's contribution
+      without this module ever needing to tell it.
+    - Using "is the battery discharging" as a cost proxy is strictly worse
+      than the price/SOC tiers immediately below, which already check the
+      real spot price and real solar surplus directly — the hard block
+      added nothing economically that tiers 2/3 don't already decide more
+      precisely.
+
+    So: the battery now does its own thing (BESS's own day-ahead schedule,
+    untouched by this module), and the EV draws what the SOC/price/solar
+    tiers below allow, through whatever fuse headroom peak_governor
+    measures at Perific right now — the two are no longer artificially
+    coupled. See core/governor/peak_governor.py for the (unchanged) safety
+    layer this relies on.
 
 WHY MISSING DATA RESOLVES DIFFERENTLY BY TIER
     Tier 1 needs no price/solar data at all — it's unconditional, so a
@@ -110,7 +141,7 @@ class SchedulerDecision:
     """
 
     status: str
-    # "no_data" | "not_plugged_in" | "blocked_battery_discharging"
+    # "no_data" | "not_plugged_in"
     # | "already_full" | "allowed_override" | "allowed_floor_unconditional"
     # | "allowed_mid_cheap_price" | "allowed_mid_solar_surplus"
     # | "blocked_mid_tier_waiting" | "allowed_top_cheap_price"
@@ -134,7 +165,6 @@ def decide(
     plug_connected: bool | None,
     was_plug_connected: bool | None,
     override_requested: bool,
-    battery_discharging: bool | None,
     solar_surplus_kw: float | None,
     spot_price_ore_per_kwh: float | None,
     today_prices_ore_per_kwh: list[float] | None = None,
@@ -148,7 +178,7 @@ def decide(
     """Decide whether EV charging may run this cycle.
 
     Pure function — no I/O anywhere in here. The caller reads
-    ev_soc_percent/plug_connected/battery_discharging (from HA sensors),
+    ev_soc_percent/plug_connected (from HA sensors),
     solar_surplus_kw/spot_price/today_prices (from the price+solar
     readings core.bess already has), was_plug_connected and
     override_requested (from whatever small piece of state _poll_ev_charging
@@ -184,7 +214,6 @@ def decide(
 
     return _decide_plugged_in(
         ev_soc_percent=ev_soc_percent,
-        battery_discharging=battery_discharging,
         effective_override=effective_override,
         override_should_reset=override_should_reset,
         solar_surplus_kw=solar_surplus_kw,
@@ -202,7 +231,6 @@ def decide(
 def _decide_plugged_in(
     *,
     ev_soc_percent: float | None,
-    battery_discharging: bool | None,
     effective_override: bool,
     override_should_reset: bool,
     solar_surplus_kw: float | None,
@@ -215,21 +243,12 @@ def _decide_plugged_in(
     very_cheap_price_percentile: float,
     min_solar_surplus_kw: float,
 ) -> SchedulerDecision:
-    if ev_soc_percent is None or battery_discharging is None:
+    if ev_soc_percent is None:
         return SchedulerDecision(
             status="no_data",
             charging_allowed=None,
             override_should_reset=override_should_reset,
-            reason="EV SOC or battery-discharging reading unavailable",
-        )
-
-    # Rule — hard block, checked first, overrides everything below it.
-    if battery_discharging:
-        return SchedulerDecision(
-            status="blocked_battery_discharging",
-            charging_allowed=False,
-            override_should_reset=override_should_reset,
-            reason="home battery is discharging right now — never battery -> EV",
+            reason="EV SOC reading unavailable",
         )
 
     # Override — checked before any tier, so it lifts ALL of them, not just

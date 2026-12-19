@@ -3679,6 +3679,32 @@ class BatterySystemManager:
         """
         return self._runtime_failure_tracker.dismiss_all()
 
+    def record_runtime_failure_once(
+        self,
+        *,
+        category: str,
+        operation: str,
+        error: Exception,
+        context: dict | None = None,
+    ) -> None:
+        """Thin passthrough to the shared RuntimeFailureTracker, for
+        callers outside this module that want to raise a dashboard alert
+        without reaching into `_runtime_failure_tracker` directly — added
+        Fas 11 (2026-12-19) for backend/app.py's _poll_staleness_watchdog
+        (core/monitoring/staleness_watchdog.py), which is not itself a
+        battery concern but reuses this same already-wired dashboard
+        banner mechanism rather than inventing a second one.
+        """
+        self._runtime_failure_tracker.record_failure_once(
+            category=category, operation=operation, error=error, context=context
+        )
+
+    def dismiss_runtime_failure_category(self, category: str) -> int:
+        """Thin passthrough to the shared RuntimeFailureTracker's
+        dismiss_by_category — see record_runtime_failure_once's own
+        docstring just above for why an external caller needs this."""
+        return self._runtime_failure_tracker.dismiss_by_category(category)
+
     def record_scheduler_misfire(self, job_id: str, scheduled_run_time) -> None:
         """Record a scheduler job whose fire time was missed (dropped, not run).
 

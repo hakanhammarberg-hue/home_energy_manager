@@ -24,7 +24,6 @@ def test_no_data_when_plug_status_unavailable():
         plug_connected=None,
         was_plug_connected=False,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
     )
@@ -38,7 +37,6 @@ def test_not_plugged_in():
         plug_connected=False,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
     )
@@ -52,7 +50,6 @@ def test_no_data_when_soc_unavailable():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
     )
@@ -60,34 +57,32 @@ def test_no_data_when_soc_unavailable():
     assert d.charging_allowed is None
 
 
-def test_no_data_when_battery_discharging_reading_unavailable():
-    d = decide(
-        ev_soc_percent=50,
-        plug_connected=True,
-        was_plug_connected=True,
-        override_requested=False,
-        battery_discharging=None,
-        solar_surplus_kw=None,
-        spot_price_ore_per_kwh=None,
-    )
-    assert d.status == "no_data"
-    assert d.charging_allowed is None
+# Fas 10 (2026-12-19): the two tests that used to live here
+# (test_no_data_when_battery_discharging_reading_unavailable and
+# test_blocked_battery_discharging_overrides_everything_else) are gone, not
+# rewritten — decide() no longer takes a battery_discharging argument at
+# all, so there is nothing left to vary. See core/zaptec/scheduler.py's own
+# "FAS 10 REVISION" docstring section for why the hard block was removed
+# rather than kept dormant: fuse safety for a concurrent battery-discharge +
+# EV-charging session is core.governor.peak_governor's job (already tested
+# in core/governor/tests/test_peak_governor.py), not this module's.
 
 
-def test_blocked_battery_discharging_overrides_everything_else():
-    # Floor tier (SOC well below floor) would otherwise charge
-    # unconditionally — the battery-discharging hard block must win anyway.
+def test_floor_tier_charges_unconditionally_even_with_extreme_price():
+    # Regression guard for the Fas 10 removal: tier 1 must still charge
+    # unconditionally regardless of how expensive the spot price is — there
+    # is no longer any OTHER gate (battery-discharging or otherwise) that
+    # could have been silently relied on to also stop this.
     d = decide(
         ev_soc_percent=10,
         plug_connected=True,
         was_plug_connected=True,
-        override_requested=True,
-        battery_discharging=True,
-        solar_surplus_kw=5.0,
-        spot_price_ore_per_kwh=-10,
+        override_requested=False,
+        solar_surplus_kw=None,
+        spot_price_ore_per_kwh=500,
     )
-    assert d.status == "blocked_battery_discharging"
-    assert d.charging_allowed is False
+    assert d.status == "allowed_floor_unconditional"
+    assert d.charging_allowed is True
 
 
 def test_already_full_at_100_percent():
@@ -96,7 +91,6 @@ def test_already_full_at_100_percent():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
     )
@@ -115,7 +109,6 @@ def test_override_allows_charging_even_in_top_tier_with_no_other_exception():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=True,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=500,
         today_prices_ore_per_kwh=[100, 200, 300, 400, 500],
@@ -132,7 +125,6 @@ def test_override_requested_but_should_reset_is_not_honored():
         plug_connected=True,
         was_plug_connected=False,
         override_requested=True,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=500,
         today_prices_ore_per_kwh=[100, 200, 300, 400, 500],
@@ -152,7 +144,6 @@ def test_floor_tier_charges_unconditionally_with_no_price_or_solar_data():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
         today_prices_ore_per_kwh=None,
@@ -168,7 +159,6 @@ def test_floor_tier_charges_even_at_an_expensive_price():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=999,
         today_prices_ore_per_kwh=[100, 999],
@@ -185,7 +175,6 @@ def test_floor_boundary_is_exclusive_lands_in_mid_tier():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=999,
         today_prices_ore_per_kwh=[100, 999],
@@ -204,7 +193,6 @@ def test_mid_tier_allowed_on_cheap_price_percentile():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=100,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -221,7 +209,6 @@ def test_mid_tier_blocked_waiting_when_price_not_cheap_and_no_solar():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=400,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -237,7 +224,6 @@ def test_mid_tier_allowed_on_solar_surplus_even_at_expensive_price():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=2.5,
         spot_price_ore_per_kwh=400,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -254,7 +240,6 @@ def test_mid_tier_solar_at_or_below_min_threshold_does_not_count():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.3,
         spot_price_ore_per_kwh=400,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -269,7 +254,6 @@ def test_mid_tier_allowed_on_absolute_free_price_even_outside_percentile():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=-5,
         today_prices_ore_per_kwh=[-5, 100, 200, 300],
@@ -288,7 +272,6 @@ def test_mid_tier_blocked_not_no_data_when_price_and_solar_both_missing():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=None,
         spot_price_ore_per_kwh=None,
         today_prices_ore_per_kwh=None,
@@ -310,7 +293,6 @@ def test_top_tier_blocked_at_mid_tiers_own_cheap_price():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=200,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -326,7 +308,6 @@ def test_top_tier_allowed_on_very_cheap_percentile():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=100,
         today_prices_ore_per_kwh=[100, 200, 300, 400],
@@ -342,7 +323,6 @@ def test_top_tier_allowed_on_absolute_free_price():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=-1,
         today_prices_ore_per_kwh=[-1, 500, 600],
@@ -361,7 +341,6 @@ def test_top_tier_allowed_on_solar_surplus_free_power_counts_as_free():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=1.2,
         spot_price_ore_per_kwh=600,
         today_prices_ore_per_kwh=[100, 200, 300, 600],
@@ -378,7 +357,6 @@ def test_top_tier_blocked_waiting_when_nothing_qualifies():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=600,
         today_prices_ore_per_kwh=[100, 200, 300, 600],
@@ -394,7 +372,6 @@ def test_mid_boundary_is_exclusive_lands_in_top_tier():
         plug_connected=True,
         was_plug_connected=True,
         override_requested=False,
-        battery_discharging=False,
         solar_surplus_kw=0.0,
         spot_price_ore_per_kwh=600,
         today_prices_ore_per_kwh=[100, 200, 300, 600],

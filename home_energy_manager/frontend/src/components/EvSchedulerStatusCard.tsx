@@ -3,13 +3,14 @@ import { StatusCard } from './SystemStatusCard';
 import { useEvSchedulerStatus, EvSchedulerStatusResponse } from '../hooks/useEvSchedulerStatus';
 
 // Swedish labels for scheduler.decide()'s status values
-// (core/zaptec/scheduler.py's three-tier model, Fas 5d 2026-10-30), plus
-// the one state that never comes from decide() itself: on but not yet
-// ticked once since startup (status === null).
+// (core/zaptec/scheduler.py's three-tier model, Fas 5d 2026-10-30; the
+// "blocked_battery_discharging" status that used to live here was removed
+// in Fas 10, 2026-12-19 — see that module's own docstring), plus the one
+// state that never comes from decide() itself: on but not yet ticked once
+// since startup (status === null).
 const STATUS_LABELS: Record<string, string> = {
   no_data: 'Ingen data',
   not_plugged_in: 'Ej inkopplad',
-  blocked_battery_discharging: 'Blockerad — batteriet laddar ur',
   already_full: 'Fulladdad',
   allowed_override: 'Laddar — override aktiv',
   allowed_floor_unconditional: 'Laddar — under golvet',
@@ -24,7 +25,6 @@ const STATUS_LABELS: Record<string, string> = {
 const STATUS_COLORS: Record<string, 'blue' | 'green' | 'yellow' | 'red' | 'purple'> = {
   no_data: 'red',
   not_plugged_in: 'blue',
-  blocked_battery_discharging: 'yellow',
   already_full: 'blue',
   allowed_override: 'green',
   allowed_floor_unconditional: 'green',

@@ -19,7 +19,6 @@ export interface EvSchedulerStatusResponse {
   status:
     | 'no_data'
     | 'not_plugged_in'
-    | 'blocked_battery_discharging'
     | 'already_full'
     | 'allowed_override'
     | 'allowed_floor_unconditional'
