@@ -13,12 +13,21 @@ deliberately narrow: it only ever sets override_requested=True. Everything
 else about the override (when it takes effect, when it's ignored as stale,
 when it resets) is core.zaptec.scheduler.decide()'s and app.py's
 _poll_ev_charging's job, not this endpoint's.
+
+GET /api/ev-scheduler/live (Elbil-sidan, 2026-12-20) is this router's one
+deliberate exception to the zero-I/O rule above, same reasoning and same
+pairing as GET /api/nibe/live: the "Drift just nu" section of the new
+Elbil page needs per-phase current/voltage, session energy, and charger
+status that no 30s poll already caches — see core/zaptec/live.py's own
+docstring for the full reasoning.
 """
 
 from typing import Any
 
 from fastapi import APIRouter
 from loguru import logger
+
+from core.zaptec.live import fetch_live_snapshot
 
 router = APIRouter()
 
@@ -116,3 +125,24 @@ async def request_ev_scheduler_override() -> dict:
     bess_controller.settings_store.save_section("ev_scheduler", settings)
 
     return _status_payload(bess_controller)
+
+
+@router.get("/api/ev-scheduler/live")
+async def get_ev_scheduler_live() -> dict:
+    """Real-time snapshot for the Elbil page's "Drift just nu" section: the
+    same settings/last-decision payload GET /api/ev-scheduler/status
+    returns, plus a fresh, uncached `live` read of the charger's per-phase
+    current/voltage, charging power, this session's energy, assigned
+    current, status text, and internal temperature straight from Home
+    Assistant.
+
+    `live` is `{}` whenever Home Assistant can't be reached at all (a
+    partial read still returns whatever succeeded) — same empty-on-failure
+    convention as GET /api/nibe/live's `live`.
+    """
+    from app import bess_controller
+
+    payload = _status_payload(bess_controller)
+    controller = bess_controller.zaptec_controller
+    payload["live"] = fetch_live_snapshot(controller.base_url, controller.headers)
+    return payload

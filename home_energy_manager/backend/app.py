@@ -34,6 +34,7 @@ from loguru import logger
 from nibe_api import compute_todays_nibe_estimates
 from nibe_api import router as nibe_router
 from perific_api import router as perific_router
+from zaptec_history_api import router as zaptec_history_router
 
 # Import BESS system modules
 from core.bess import battery_override, time_utils
@@ -333,6 +334,9 @@ app.include_router(perific_router)
 app.include_router(governor_router)
 # Fas 5c: the EV scheduler's own small router (core.zaptec / ev_scheduler_api.py)
 app.include_router(ev_scheduler_router)
+# Elbil-sidan (2026-12-20): EV charging history/cost router (core.zaptec.history
+# / zaptec_history_api.py)
+app.include_router(zaptec_history_router)
 # Fas 4a: the Nibe module's own small router (core.nibe / nibe_api.py)
 app.include_router(nibe_router)
 # 2026-09-03: dashboard-only diagnostics (battery SOC range, inverter
